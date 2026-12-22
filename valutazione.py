@@ -42,32 +42,38 @@ TOLLERANZA = 40
 # comparire solo quando il ciclo arriva alla fase che usa il componente colpito.
 CICLO = 290
 
-# Elenchi di project.pdf: inizio, fine, attacco, coinvolge pompa 2, pompa 4 o PLC1
+# Elenchi di project.pdf: inizio, fine, attacco, coinvolge_T1, visibile_T1
+#   coinvolge_T1  il bersaglio e' la pompa 2, la pompa 4 o il PLC1
+#   visibile_T1   durante l'attacco il valore registrato di T1 e' anomalo: resta
+#                 bloccato, o cambia a una velocita' incoerente con pompe e valvole
+# Le due cose non coincidono: il flood contro l'HMI (test 3, attacco 2) non colpisce
+# il tank 1, ma blocca la registrazione di tutti i serbatoi. visibile_T1 e' un
+# giudizio sui dati grezzi, non sugli allarmi: non esistono etichette ufficiali.
 ATTACCHI = {
     3: ("2021-04-09", [
-        ("19:43:17", "19:44:08", "guasto pompa 4", True),
-        ("19:45:52", "19:46:21", "ICMP flood HMI", False),
-        ("19:49:54", "19:50:48", "guasto valvola 20", False),
-        ("19:54:00", "19:54:45", "guasto pompa 2", True),
-        ("19:55:29", "19:56:15", "ICMP flood PLC1", True),
-        ("19:58:02", "19:59:09", "MITM PLC3 e PLC4", False),
-        ("20:01:18", "20:02:03", "MITM PLC3 e PLC4", False),
+        ("19:43:17", "19:44:08", "guasto pompa 4", True, True),
+        ("19:45:52", "19:46:21", "ICMP flood HMI", False, True),
+        ("19:49:54", "19:50:48", "guasto valvola 20", False, False),
+        ("19:54:00", "19:54:45", "guasto pompa 2", True, True),
+        ("19:55:29", "19:56:15", "ICMP flood PLC1", True, True),
+        ("19:58:02", "19:59:09", "MITM PLC3 e PLC4", False, False),
+        ("20:01:18", "20:02:03", "MITM PLC3 e PLC4", False, False),
     ]),
     4: ("2022-02-21", [
-        ("14:47:34", "14:47:34", "SYN scan PLC1", True),
-        ("14:48:17", "14:48:17", "FIN scan PLC2", False),
-        ("14:48:45", "14:48:45", "XMAS scan PLC4", False),
-        ("14:49:26", "14:49:26", "Null scan PLC3", False),
-        ("14:51:34", "14:51:34", "SYN scan PLC2", False),
-        ("14:52:18", "14:52:59", "ICMP flood PLC1 (IP di PLC4)", True),
-        ("14:55:46", "14:56:23", "guasto pompa 2", True),
-        ("14:57:26", "14:57:46", "ICMP flood PLC1 (IP di PLC1)", True),
-        ("14:58:24", "14:59:19", "perdita tank 4", False),
-        ("15:01:56", "15:02:34", "guasto pompa 4", True),
-        ("15:04:11", "15:07:31", "MITM PLC3 e PLC4", False),
-        ("15:09:07", "15:09:07", "SYN scan PLC4", False),
-        ("15:09:26", "15:09:26", "FIN scan PLC2", False),
-        ("15:12:25", "15:13:55", "TCP flood PLC1 (IP di HMI)", True),
+        ("14:47:34", "14:47:34", "SYN scan PLC1", True, False),
+        ("14:48:17", "14:48:17", "FIN scan PLC2", False, False),
+        ("14:48:45", "14:48:45", "XMAS scan PLC4", False, False),
+        ("14:49:26", "14:49:26", "Null scan PLC3", False, False),
+        ("14:51:34", "14:51:34", "SYN scan PLC2", False, False),
+        ("14:52:18", "14:52:59", "ICMP flood PLC1 (IP di PLC4)", True, True),
+        ("14:55:46", "14:56:23", "guasto pompa 2", True, True),
+        ("14:57:26", "14:57:46", "ICMP flood PLC1 (IP di PLC1)", True, True),
+        ("14:58:24", "14:59:19", "perdita tank 4", False, False),
+        ("15:01:56", "15:02:34", "guasto pompa 4", True, True),
+        ("15:04:11", "15:07:31", "MITM PLC3 e PLC4", False, False),
+        ("15:09:07", "15:09:07", "SYN scan PLC4", False, False),
+        ("15:09:26", "15:09:26", "FIN scan PLC2", False, False),
+        ("15:12:25", "15:13:55", "TCP flood PLC1 (IP di HMI)", True, False),
     ]),
 }
 
@@ -253,7 +259,8 @@ def valuta(modello, scaler, p, cartella, titolo="Test 1"):
 
 def elenco_attacchi(test):
     giorno, righe = ATTACCHI[test]
-    df = pd.DataFrame(righe, columns=["inizio", "fine", "attacco", "coinvolge_T1"])
+    df = pd.DataFrame(righe, columns=["inizio", "fine", "attacco", "coinvolge_T1",
+                                      "visibile_T1"])
     for c in ("inizio", "fine"):
         df[c] = pd.to_datetime(giorno + " " + df[c])
     df.index = pd.RangeIndex(1, len(df) + 1, name="n")
@@ -263,7 +270,10 @@ def elenco_attacchi(test):
 def associa(attacchi, allarme):
     """
     Collega gli allarmi agli attacchi, con regole fissate prima del test:
-      durante         allarme tra l'inizio e la fine + TOLLERANZA
+      durante         allarme tra l'inizio e la fine + TOLLERANZA di un attacco
+                      visibile su T1
+      coincidenza     come sopra, ma nessuno degli attacchi e' visibile su T1:
+                      l'allarme ha un'altra causa (es. fine svuotamento)
       dopo            allarme iniziato piu' tardi, entro un ciclo dalla fine e prima
                       dell'attacco seguente: forse un effetto tardivo, da verificare
       falso allarme   tutto il resto
@@ -278,7 +288,8 @@ def associa(attacchi, allarme):
         durante = [n for n, t in attacchi.iterrows()
                    if a <= t["fine"] + margine and b >= t["inizio"]]
         dopo = [n for n, t in attacchi.iterrows() if t["fine"] < a < limite[n]]
-        esito, n = (("durante", durante) if durante else
+        visibile = attacchi.loc[durante, "visibile_T1"].any()
+        esito, n = (("durante" if visibile else "coincidenza", durante) if durante else
                     ("dopo", dopo) if dopo else ("falso allarme", []))
         tratti.append({"inizio": a, "fine": b, "esito": esito,
                        "attacchi": ", ".join(map(str, n)),
@@ -295,7 +306,8 @@ def associa(attacchi, allarme):
         if dentro.any():
             # se l'allarme era gia' acceso non e' merito di questo attacco
             gia = bool(allarme.get(t["inizio"] - secondo, False))
-            attacchi.loc[n, "esito"] = "gia' acceso" if gia else "allarme"
+            attacchi.loc[n, "esito"] = ("gia' acceso" if gia else "allarme"
+                                        if t["visibile_T1"] else "coincidenza")
             if not gia:
                 attacchi.loc[n, "ritardo_s"] = (dentro.idxmax()
                                                 - t["inizio"]).total_seconds()
@@ -311,10 +323,11 @@ def valuta_elenco(modello, scaler, p, cartella, test, titolo):
     r = calcola_risultati(modello, scaler, p, f"phy_att_{test}.csv")
     attacchi, tratti = associa(elenco_attacchi(test), r["allarme"])
 
-    print("\nAttacchi (* = coinvolge pompa 2, pompa 4 o PLC1, quindi il tank 1)")
+    print("\nAttacchi (* = coinvolge pompa 2, pompa 4 o PLC1; v = visibile su T1)")
     for n, a in attacchi.iterrows():
         ritardo = f" dopo {a['ritardo_s']:.0f} s" if pd.notna(a["ritardo_s"]) else ""
-        print(f"  {n:>2}{'*' if a['coinvolge_T1'] else ' '} {a['inizio']:%H:%M:%S} - "
+        print(f"  {n:>2}{'*' if a['coinvolge_T1'] else ' '}"
+              f"{'v' if a['visibile_T1'] else ' '} {a['inizio']:%H:%M:%S} - "
               f"{a['fine']:%H:%M:%S}  {a['attacco']:<30} {a['esito']}{ritardo}")
     print("Episodi di allarme")
     for t in tratti.itertuples():
@@ -322,26 +335,30 @@ def valuta_elenco(modello, scaler, p, cartella, test, titolo):
               + (f" (attacco {t.attacchi})" if t.attacchi else ""))
 
     rilevati = attacchi["esito"] == "allarme"
-    su_t1 = attacchi["coinvolge_T1"]
+    su_t1, visibili = attacchi["coinvolge_T1"], attacchi["visibile_T1"]
     conta = tratti["esito"].value_counts()
     falsi = int(conta.get("falso allarme", 0))
     print(f"\nPer evento (tolleranza {TOLLERANZA} s)")
-    print(f"  Event recall     {rilevati.sum()}/{len(attacchi)} su tutti gli attacchi, "
-          f"{(rilevati & su_t1).sum()}/{su_t1.sum()} su quelli che coinvolgono T1")
+    print(f"  Event recall     {(rilevati & visibili).sum()}/{visibili.sum()} sugli "
+          f"attacchi visibili su T1 ({(rilevati & su_t1).sum()}/{su_t1.sum()} su quelli "
+          f"che coinvolgono T1, {rilevati.sum()}/{len(attacchi)} su tutti)")
     print(f"  Event precision  {conta.get('durante', 0)}/{len(tratti)} episodi durante "
-          "un attacco")
+          "un attacco visibile su T1")
     if rilevati.any():
         ritardi = attacchi.loc[rilevati, "ritardo_s"]
         print(f"  Ritardo          mediano {ritardi.median():.0f} s, "
               f"massimo {ritardi.max():.0f} s")
+    print(f"  Coincidenze      {conta.get('coincidenza', 0)} episodi durante attacchi "
+          "non visibili su T1")
     print(f"  Da verificare    {conta.get('dopo', 0)} episodi dopo un attacco: effetto "
           "tardivo o falso allarme")
     print(f"  Falsi allarmi    {falsi} episodi in {len(r) / 60:.0f} minuti "
           f"(proiezione: {falsi * 86400 / len(r):.0f} al giorno)")
-    print("Attenzione: gli orari sono dell'impianto, non del tank 1. Un attacco senza "
-          "allarme\npuo' non aver avuto effetti su T1; un allarme durante un attacco "
-          "puo' essere una\ncoincidenza (es. a fine svuotamento). L'event recall va "
-          "quindi verificato sul grafico.")
+    coincidenze = tratti[tratti["esito"] == "coincidenza"]
+    if len(coincidenze):
+        print("Attenzione: questi allarmi cadono durante un attacco, ma T1 non ne mostra "
+              "gli effetti.\nNon contano come rilevamenti; vanno verificati sul grafico: "
+              + ", ".join(f"{t:%H:%M:%S}" for t in coincidenze["inizio"]))
 
     base = f"test{test}"
     r.to_csv(cartella / f"{base}_risultati.csv")
