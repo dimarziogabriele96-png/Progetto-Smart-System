@@ -30,10 +30,13 @@ PERSISTENZA = 6         # campioni consecutivi sopra la soglia (1 campione = 1 s
 MARGINE_ALTA = 1.2      # soglia alta = massimo sulla calibrazione x 1.2 (facoltativa)
 
 
-def calcola_errori(modello, parte, std_livello, h=H):
-    """Errore (reale - previsto) in unita' del sensore, per istante previsto."""
+def calcola_errori(modello, parte, std_livello, h=H, **colonne):
+    """
+    Errore (reale - previsto) in unita' del sensore, per istante previsto.
+    colonne: livello e attuatori per crea_finestre, se diversi dal tank 1.
+    """
     L = modello.input_shape[1]
-    X, y = crea_finestre(parte, L, h=h)
+    X, y = crea_finestre(parte, L, h=h, **colonne)
     previsto = modello.predict(X, verbose=0).ravel()
     # il primo istante previsto e' L - 1 + h: prima non c'e' residuo
     return pd.Series((y - previsto) * std_livello, index=parte.index[L - 1 + h:],

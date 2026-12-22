@@ -44,12 +44,12 @@ def crea_modello(forma_ingresso):
     return modello
 
 
-def addestra_finale(X_train, y_train, X_valid, y_valid, verbose=2):
+def addestra_finale(X_train, y_train, X_valid, y_valid, verbose=2, seme=SEME):
     """Restituisce il modello con i pesi migliori e lo storico per epoca."""
     from tensorflow import keras
 
     keras.backend.clear_session()
-    keras.utils.set_random_seed(SEME)
+    keras.utils.set_random_seed(seme)
     modello = crea_modello(X_train.shape[1:])
     if verbose:
         modello.summary()

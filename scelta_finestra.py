@@ -24,19 +24,20 @@ SEMI = [0, 1, 2]                # ogni prova e' ripetuta con 3 semi casuali
 TOLLERANZA = 0.05               # errori entro il 5% dal migliore = equivalenti
 
 
-def crea_finestre(df, L, storia=None, h=H):
+def crea_finestre(df, L, storia=None, h=H, livello=LIVELLO, attuatori=ATTUATORI):
     """
     X: (esempi, L, 4) = livello passato + attuatori spostati avanti di h secondi
     y: (esempi,)      = livello(t+h) - livello(t)
 
     storia: secondi da saltare all'inizio (almeno L). Usare lo stesso valore per
     finestre diverse permette di confrontarle sugli stessi istanti.
+    livello, attuatori: colonne da usare (predefinite: quelle del tank 1).
     """
     storia = storia or L
     if storia < L:
         raise ValueError("storia deve essere almeno L")
-    liv = df[LIVELLO].to_numpy("float32")
-    att = df[ATTUATORI].to_numpy("float32")
+    liv = df[livello].to_numpy("float32")
+    att = df[attuatori].to_numpy("float32")
     istanti = range(storia - 1, len(df) - h)
     X = np.stack([
         np.column_stack([liv[t-L+1 : t+1], att[t-L+1+h : t+1+h]])
