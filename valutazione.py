@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from preprocessing import CARTELLA, OUTPUT, carica, normalizza
-from rilevatore import calcola_errori, punteggio
+from rilevatore import calcola_allarme, calcola_errori
 from scelta_finestra import LIVELLO
 
 # Un valore anomalo resta in memoria per finestra + orizzonte = 30 + 10 secondi.
@@ -124,21 +124,19 @@ def stampa_risultati(m, eventi, allarmi, secondi):
 
 
 def grafico_test(r, soglia, eventi, titolo, percorso):
-    """Livello, residuo, punteggio e allarmi; bande rosse = anomalie vere."""
+    """Livello, residuo con soglia e allarmi; bande rosse = anomalie vere."""
     minuti = (r.index - r.index[0]).total_seconds() / 60
-    fig, assi = plt.subplots(4, 1, figsize=(13, 10), sharex=True,
-                             height_ratios=[3, 2, 2, 1])
-    livello, residuo, punti, allarmi = assi
+    fig, assi = plt.subplots(3, 1, figsize=(13, 8.5), sharex=True,
+                             height_ratios=[3, 2.5, 1])
+    livello, residuo, allarmi = assi
     livello.plot(minuti, r["reale"], lw=1.6, color=SCURO, label="misurato")
     livello.plot(minuti, r["previsto"], lw=1, color=ARANCIO,
                  label="previsto dalla rete")
     livello.set_ylabel("livello di T1")
     livello.set_title(titolo, loc="left")
-    residuo.plot(minuti, r["errore"].abs(), lw=0.9, color=SCURO)
-    residuo.set_ylabel("|residuo|")
-    punti.plot(minuti, r["punteggio"], lw=1.2, color=SCURO)
-    punti.axhline(soglia, color=ARANCIO, ls="--", label=f"soglia = {soglia:.1f}")
-    punti.set_ylabel("errore accumulato")
+    residuo.plot(minuti, r["residuo"], lw=0.9, color=SCURO)
+    residuo.axhline(soglia, color=ARANCIO, ls="--", label=f"soglia = {soglia:.1f}")
+    residuo.set_ylabel("residuo")
     allarmi.fill_between(minuti, 0, r["allarme"].astype(int), step="mid",
                          color=ARANCIO, alpha=0.8)
     allarmi.set_yticks([0, 1], ["quiete", "ALLARME"])
@@ -152,7 +150,7 @@ def grafico_test(r, soglia, eventi, titolo, percorso):
         ax.set_axisbelow(True)
         ax.margins(x=0)
     livello.legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=3, frameon=False)
-    punti.legend(loc="upper right")
+    residuo.legend(loc="upper right")
     fig.align_ylabels()
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
@@ -172,6 +170,9 @@ def main():
 
     modello = keras.models.load_model(cartella / "lstm_tank1.keras")
     p = json.loads((cartella / "soglia.json").read_text(encoding="utf-8"))
+    if p.get("metodo") != "percentile":
+        raise SystemExit("soglia.json viene da una versione precedente: "
+                         "riesegui rilevatore.py.")
     scaler = pd.read_csv(cartella / "scaler.csv", index_col=0)
 
     print("=== Test 1: phy_att_1 ===")
@@ -181,13 +182,13 @@ def main():
                             scaler.loc[LIVELLO, "std"])
     r = pd.DataFrame({"reale": X[LIVELLO].loc[errori.index], "errore": errori})
     r["previsto"] = r["reale"] - r["errore"]
-    r["punteggio"] = punteggio(errori, p["media"], p["std"], p["k"], p["tetto"])
-    r["allarme"] = r["punteggio"] > p["soglia"]
+    r["residuo"] = errori.abs()
+    r["allarme"] = calcola_allarme(r["residuo"], p["soglia"], p["persistenza"])
 
     # Unione per orario: i due file non hanno le stesse righe
     r = r.join(carica_etichette(CARTELLA / "label_1.csv").rename("vero"), how="inner")
-    print(f"{len(X)} secondi nel file, {len(r)} valutati (con punteggio ed etichetta), "
-          f"soglia {p['soglia']:.2f}\n")
+    print(f"{len(X)} secondi nel file, {len(r)} valutati (con residuo ed etichetta), "
+          f"soglia {p['soglia']:.2f}, persistenza {p['persistenza']}\n")
 
     m = metriche_campione(r["vero"], r["allarme"])
     eventi, allarmi = metriche_evento(r["vero"] == 1, r["allarme"])

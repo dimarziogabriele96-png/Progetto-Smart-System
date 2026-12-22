@@ -1,16 +1,13 @@
 """
-Rilevatore di anomalie sul tank 1: punteggio e soglia di allarme.
+Rilevatore di anomalie sul tank 1: residuo, soglia e persistenza.
+Stesso metodo dell'esercitazione 04_lstm (sezioni 8 e 9).
 
-  1. errore di previsione: e = T1 reale - T1 previsto H secondi prima
-  2. normalizzazione:      z = (e - media) / std
-  3. errore accumulato (CUSUM nei due versi):
-         S+ = max(0, S+ + z - K)      livello piu' alto del previsto
-         S- = max(0, S- - z - K)      livello piu' basso del previsto
-         punteggio = max(S+, S-)
-  4. allarme quando punteggio > soglia
+  1. residuo = | T1 reale - T1 previsto H secondi prima |
+  2. soglia  = 99.5-esimo percentile del residuo sulla calibrazione
+  3. allarme quando il residuo resta sopra la soglia per 6 campioni consecutivi
 
-Media, std e soglia si calcolano solo sulla calibrazione (cicli 10-12), dati
-normali mai usati per addestrare la rete. I file di attacco non servono qui.
+La soglia si calcola solo sulla calibrazione (cicli 10-12), dati normali mai
+usati per addestrare la rete. I file di attacco non servono qui.
 
 Uso (dopo main.py; serve TensorFlow):
   python rilevatore.py                      legge e scrive in output/
@@ -28,9 +25,8 @@ from preprocessing import OUTPUT
 from scelta_finestra import H, LIVELLO, crea_finestre
 
 # --- Parametri ---------------------------------------------------------------
-K = 1.0                 # errore tollerato ogni secondo, in deviazioni standard
-MARGINE = 0.20          # soglia = massimo sulla calibrazione + 20%
-TETTO = 2.0             # il punteggio si ferma a 2 volte la soglia
+PERCENTILE = 99.5       # circa 5 campioni normali su 1000 sopra la soglia
+PERSISTENZA = 6         # campioni consecutivi sopra la soglia (1 campione = 1 s)
 
 
 def calcola_errori(modello, parte, std_livello):
@@ -38,36 +34,15 @@ def calcola_errori(modello, parte, std_livello):
     L = modello.input_shape[1]
     X, y = crea_finestre(parte, L)
     previsto = modello.predict(X, verbose=0).ravel()
-    # il primo istante previsto e' L - 1 + H: prima non c'e' punteggio
+    # il primo istante previsto e' L - 1 + H: prima non c'e' residuo
     return pd.Series((y - previsto) * std_livello, index=parte.index[L - 1 + H:],
                      name="errore")
 
 
-def cusum(z, k=K, tetto=np.inf):
-    """Errore accumulato nei due versi; restituisce (S+, S-)."""
-    piu, meno = np.zeros(len(z)), np.zeros(len(z))
-    p = m = 0.0
-    for i, v in enumerate(z):
-        p = min(tetto, max(0.0, p + v - k))
-        m = min(tetto, max(0.0, m - v - k))
-        piu[i], meno[i] = p, m
-    return piu, meno
-
-
-def punteggio(errori, media, std, k=K, tetto=np.inf):
-    z = (np.asarray(errori) - media) / std
-    return np.maximum(*cusum(z, k, tetto))
-
-
-def calibra(tratti, k=K, margine=MARGINE):
-    """
-    Media, std e soglia da uno o piu' tratti di errori normali.
-    Il punteggio riparte da zero all'inizio di ogni tratto.
-    """
-    tutti = np.concatenate(tratti)
-    media, std = float(tutti.mean()), float(tutti.std())
-    massimo = max(punteggio(t, media, std, k).max() for t in tratti)
-    return media, std, float(massimo * (1 + margine))
+def calcola_allarme(residuo, soglia, persistenza=PERSISTENZA):
+    """Vero quando gli ultimi `persistenza` residui superano tutti la soglia."""
+    sopra = pd.Series(residuo) > soglia
+    return sopra.astype(int).rolling(persistenza).sum() == persistenza
 
 
 def numero_ciclo(parte):
@@ -75,38 +50,29 @@ def numero_ciclo(parte):
     return (parte["Pump_2"].diff() == 1).cumsum()
 
 
-def prova_a_rotazione(errori, cicli):
+def prova_a_rotazione(residuo, cicli):
     """Soglia calcolata su tutti i cicli tranne uno, provata su quello escluso."""
-    tratti = {c: e.to_numpy() for c, e in errori.groupby(cicli)}
     righe = []
-    for escluso, prova in tratti.items():
-        media, std, soglia = calibra([t for c, t in tratti.items() if c != escluso])
-        s = punteggio(prova, media, std, tetto=TETTO * soglia)
+    for escluso in cicli.unique():
+        prova = residuo[cicli == escluso]
+        soglia = np.percentile(residuo[cicli != escluso], PERCENTILE)
         righe.append({"ciclo_escluso": escluso, "secondi": len(prova),
-                      "soglia": soglia, "punteggio_max": s.max(),
-                      "secondi_in_allarme": int((s > soglia).sum())})
+                      "soglia": soglia, "residuo_max": prova.max(),
+                      "sopra_soglia": int((prova > soglia).sum()),
+                      "in_allarme": int(calcola_allarme(prova, soglia).sum())})
     return pd.DataFrame(righe)
 
 
-def grafico_punteggio(errori, s, soglia, inizio, percorso):
-    secondi = (errori.index - inizio).total_seconds()
-    fig, (sopra, sotto) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
-    sopra.plot(secondi, errori, color="#9a9a96", linewidth=1.2)
-    sopra.axhline(0, color="#888888", linewidth=0.8)
-    sopra.set_ylabel("reale − previsto\n(unità del sensore)")
-    sopra.set_title("Errori e punteggio sulla calibrazione", loc="left")
-    sotto.plot(secondi, s, color="#2a78d6", linewidth=1.5, label="punteggio")
-    sotto.axhline(soglia, color="#e34948", linewidth=1.5, linestyle="--",
-                  label=f"soglia = {soglia:.1f}")
-    sotto.set_ylim(0, soglia * 1.35)
-    sotto.set_ylabel("errore accumulato")
-    sotto.set_xlabel("secondi dall'inizio della calibrazione")
-    sotto.legend(frameon=False, ncols=2, loc="upper right")
-    for ax in (sopra, sotto):
-        ax.grid(axis="y", color="#e6e6e3")
-        ax.set_axisbelow(True)
-        ax.spines[["top", "right"]].set_visible(False)
-    fig.align_ylabels()
+def grafico_residuo(residuo, soglia, inizio, percorso):
+    secondi = (residuo.index - inizio).total_seconds()
+    fig, ax = plt.subplots(figsize=(13, 3.6))
+    ax.plot(secondi, residuo, lw=0.9, color="#243447", label="residuo")
+    ax.axhline(soglia, color="#D96528", ls="--", label=f"soglia = {soglia:.1f}")
+    ax.set_xlabel("secondi dall'inizio della calibrazione")
+    ax.set_ylabel("|reale − previsto|")
+    ax.set_title("Residuo sulla calibrazione", loc="left")
+    ax.grid(alpha=0.3)
+    ax.legend()
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
 
@@ -128,35 +94,39 @@ def main():
     calib = pd.read_csv(cartella / "calib_norm.csv", index_col=0, parse_dates=True)
     std_livello = pd.read_csv(cartella / "scaler.csv", index_col=0).loc[LIVELLO, "std"]
 
-    print("=== 1. Errori sulla calibrazione ===")
-    errori = calcola_errori(modello, calib, std_livello)
-    print(f"{len(errori)} secondi, RMSE {np.sqrt((errori ** 2).mean()):.1f}, "
-          f"errore massimo {errori.abs().max():.1f}")
+    print("=== 1. Residuo sulla calibrazione ===")
+    residuo = calcola_errori(modello, calib, std_livello).abs().rename("residuo")
+    print(f"{len(residuo)} secondi, mediana {residuo.median():.2f}, "
+          f"massimo {residuo.max():.2f}")
 
     print("\n=== 2. Prova a rotazione ===")
-    cicli = numero_ciclo(calib).loc[errori.index]
+    cicli = numero_ciclo(calib).loc[residuo.index]
     cicli = cicli - cicli.iloc[0] + 1
-    rotazione = prova_a_rotazione(errori, cicli)
+    rotazione = prova_a_rotazione(residuo, cicli)
     print(rotazione.round(1).to_string(index=False))
-    falsi, totale = rotazione["secondi_in_allarme"].sum(), rotazione["secondi"].sum()
-    print(f"Falsi allarmi: {falsi} secondi su {totale} ({falsi / totale:.1%})")
+    totale = rotazione["secondi"].sum()
+    for colonna, testo in (("sopra_soglia", "Sopra la soglia"),
+                           ("in_allarme", "In allarme, con persistenza")):
+        n = rotazione[colonna].sum()
+        print(f"{testo}: {n} secondi su {totale} ({n / totale:.1%})")
 
     print("\n=== 3. Soglia finale (tutti i cicli) ===")
-    media, std, soglia = calibra([errori.to_numpy()])
-    s = punteggio(errori, media, std)
-    print(f"media errori {media:.2f}, std {std:.2f}, K {K}")
-    print(f"punteggio massimo {s.max():.2f} + {MARGINE:.0%} -> SOGLIA {soglia:.2f}")
+    soglia = float(np.percentile(residuo, PERCENTILE))
+    allarme = calcola_allarme(residuo, soglia)
+    print(f"{PERCENTILE} percentile -> SOGLIA {soglia:.2f}")
+    print(f"Sulla calibrazione: {(residuo > soglia).sum()} secondi sopra la soglia, "
+          f"{allarme.sum()} in allarme con persistenza {PERSISTENZA}")
 
-    parametri = {"finestra": modello.input_shape[1], "orizzonte": H,
-                 "media": media, "std": std, "k": K, "margine": MARGINE,
-                 "soglia": soglia, "tetto": TETTO * soglia}
+    parametri = {"metodo": "percentile", "finestra": modello.input_shape[1],
+                 "orizzonte": H, "percentile": PERCENTILE,
+                 "persistenza": PERSISTENZA, "soglia": soglia}
     (cartella / "soglia.json").write_text(json.dumps(parametri, indent=2),
                                           encoding="utf-8")
-    pd.DataFrame({"errore": errori, "punteggio": s}).to_csv(
-        cartella / "punteggio_calibrazione.csv")
-    grafico_punteggio(errori, s, soglia, calib.index[0],
-                      cartella / "punteggio_calibrazione.png")
-    print(f"Salvati in {cartella}: soglia.json, punteggio_calibrazione.csv e .png")
+    pd.DataFrame({"residuo": residuo, "allarme": allarme}).to_csv(
+        cartella / "residuo_calibrazione.csv")
+    grafico_residuo(residuo, soglia, calib.index[0],
+                    cartella / "residuo_calibrazione.png")
+    print(f"Salvati in {cartella}: soglia.json, residuo_calibrazione.csv e .png")
 
 
 if __name__ == "__main__":
