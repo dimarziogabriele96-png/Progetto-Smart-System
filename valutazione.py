@@ -1,16 +1,25 @@
 """
-Valutazione del rilevatore sul test 1 (phy_att_1.csv con label_1.csv).
+Valutazione del rilevatore sui file di test, con scelta di test e metodo.
 
-Usa il modello, la normalizzazione e la soglia gia' fissati sui dati normali:
-qui non si addestra e non si tara nulla.
+Test:
+  1  phy_att_1, con label_1.csv riferite al tank 1
+  3  phy_att_3, con l'elenco degli attacchi all'impianto (project.pdf)
+  4  phy_att_4, con l'elenco degli attacchi all'impianto (project.pdf)
+Metodo:
+  classico  orizzonte 10 s, soglia al 99.5 percentile, persistenza 6
+  proposta  orizzonte 5 s e doppia soglia (rete e soglie di sensibilita.py)
+
+Qui non si addestra e non si tara nulla: reti e soglie sono gia' fissate.
 
 Metriche (dal PDF del corso, "Performance evaluation"):
   per campione: matrice di confusione, precision, recall, FPR, F1, accuracy
+                (solo test 1: gli altri non hanno etichette per il tank 1)
   per evento:   event recall, ritardo, event precision, falsi allarmi al giorno
 
-Uso (dopo main.py e rilevatore.py; serve TensorFlow):
-  python valutazione.py                      legge e scrive in output/
-  python valutazione.py --output CARTELLA    usa un'altra cartella
+Uso (serve TensorFlow):
+  python valutazione.py                               chiede test e metodo
+  python valutazione.py --test 3 --metodo proposta    senza domande
+  python valutazione.py --output CARTELLA             usa un'altra cartella
 """
 import argparse
 import json
@@ -28,6 +37,39 @@ from scelta_finestra import LIVELLO
 # Un allarme entro questo tempo dalla fine dell'evento e' attribuito all'evento;
 # allarmi piu' vicini di cosi' formano un solo episodio.
 TOLLERANZA = 40
+
+# Durata tipica di un ciclo del tank 1, in secondi: l'effetto di un attacco puo'
+# comparire solo quando il ciclo arriva alla fase che usa il componente colpito.
+CICLO = 290
+
+# Elenchi di project.pdf: inizio, fine, attacco, coinvolge pompa 2, pompa 4 o PLC1
+ATTACCHI = {
+    3: ("2021-04-09", [
+        ("19:43:17", "19:44:08", "guasto pompa 4", True),
+        ("19:45:52", "19:46:21", "ICMP flood HMI", False),
+        ("19:49:54", "19:50:48", "guasto valvola 20", False),
+        ("19:54:00", "19:54:45", "guasto pompa 2", True),
+        ("19:55:29", "19:56:15", "ICMP flood PLC1", True),
+        ("19:58:02", "19:59:09", "MITM PLC3 e PLC4", False),
+        ("20:01:18", "20:02:03", "MITM PLC3 e PLC4", False),
+    ]),
+    4: ("2022-02-21", [
+        ("14:47:34", "14:47:34", "SYN scan PLC1", True),
+        ("14:48:17", "14:48:17", "FIN scan PLC2", False),
+        ("14:48:45", "14:48:45", "XMAS scan PLC4", False),
+        ("14:49:26", "14:49:26", "Null scan PLC3", False),
+        ("14:51:34", "14:51:34", "SYN scan PLC2", False),
+        ("14:52:18", "14:52:59", "ICMP flood PLC1 (IP di PLC4)", True),
+        ("14:55:46", "14:56:23", "guasto pompa 2", True),
+        ("14:57:26", "14:57:46", "ICMP flood PLC1 (IP di PLC1)", True),
+        ("14:58:24", "14:59:19", "perdita tank 4", False),
+        ("15:01:56", "15:02:34", "guasto pompa 4", True),
+        ("15:04:11", "15:07:31", "MITM PLC3 e PLC4", False),
+        ("15:09:07", "15:09:07", "SYN scan PLC4", False),
+        ("15:09:26", "15:09:26", "FIN scan PLC2", False),
+        ("15:12:25", "15:13:55", "TCP flood PLC1 (IP di HMI)", True),
+    ]),
+}
 
 SCURO, ARANCIO, ROSSO = "#243447", "#D96528", "#d62728"
 
@@ -123,8 +165,9 @@ def stampa_risultati(m, eventi, allarmi, secondi):
               f"{'corretto' if a.corretto else 'FALSO ALLARME'}")
 
 
-def grafico_test(r, soglia, eventi, titolo, percorso, soglia_alta=None):
-    """Livello, residuo con soglia e allarmi; bande rosse = anomalie vere."""
+def grafico_test(r, soglia, eventi, titolo, percorso, soglia_alta=None,
+                 nome_banda="anomalia vera", numeri=False):
+    """Livello, residuo con soglia e allarmi; bande rosse = anomalie o attacchi."""
     minuti = (r.index - r.index[0]).total_seconds() / 60
     fig, assi = plt.subplots(3, 1, figsize=(13, 8.5), sharex=True,
                              height_ratios=[3, 2.5, 1])
@@ -148,22 +191,24 @@ def grafico_test(r, soglia, eventi, titolo, percorso, soglia_alta=None):
         for i, e in enumerate(eventi.itertuples()):
             a, b = ((t - r.index[0]).total_seconds() / 60 for t in (e.inizio, e.fine))
             ax.axvspan(a, b, color=ROSSO, alpha=0.18, lw=0,
-                       label="anomalia vera" if i == 0 and ax is livello else None)
+                       label=nome_banda if i == 0 and ax is livello else None)
+            if numeri:       # la linea rende visibili gli attacchi di 1 secondo
+                ax.axvline(a, color=ROSSO, lw=0.8, alpha=0.6)
+                if ax is residuo:
+                    ax.text(a, 0.97, f" {i + 1}", color=ROSSO, fontsize=9, va="top",
+                            transform=ax.get_xaxis_transform())
         ax.grid(alpha=0.3)
         ax.set_axisbelow(True)
         ax.margins(x=0)
     livello.legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=3, frameon=False)
-    residuo.legend(loc="upper right")
+    residuo.legend(loc="lower right", bbox_to_anchor=(1, 1), ncols=2, frameon=False)
     fig.align_ylabels()
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
 
-def valuta(modello, scaler, p, cartella, titolo="Test 1"):
-    """
-    Valuta sul test 1 un modello con i parametri di allarme p, stampa le metriche
-    e salva grafici e tabelle in cartella. Restituisce risultati e metriche.
-    """
-    X = carica(CARTELLA / "phy_att_1.csv")
+def calcola_risultati(modello, scaler, p, nome_file):
+    """Livello reale e previsto, residuo e allarme per ogni secondo del file."""
+    X = carica(CARTELLA / nome_file)
     # Normalizzazione con media e std del training
     errori = calcola_errori(modello, normalizza(X, scaler["media"], scaler["std"]),
                             scaler.loc[LIVELLO, "std"], p["orizzonte"])
@@ -172,17 +217,27 @@ def valuta(modello, scaler, p, cartella, titolo="Test 1"):
     r["previsto"] = r["reale"] - r["errore"]
     r["residuo"] = errori.abs()
     r["allarme"] = calcola_allarme(r["residuo"], p["soglia"], p["persistenza"], alta)
+    print(f"{len(X)} secondi nel file, soglia {p['soglia']:.2f}, "
+          f"persistenza {p['persistenza']}"
+          + (f", soglia alta {alta:.2f}" if alta is not None else ""))
+    return r
 
+
+def valuta(modello, scaler, p, cartella, titolo="Test 1"):
+    """
+    Test 1: confronta gli allarmi con le etichette del tank 1, stampa le metriche
+    e salva grafici e tabelle in cartella. Restituisce risultati e metriche.
+    """
+    r = calcola_risultati(modello, scaler, p, "phy_att_1.csv")
     # Unione per orario: i due file non hanno le stesse righe
     r = r.join(carica_etichette(CARTELLA / "label_1.csv").rename("vero"), how="inner")
-    print(f"{len(X)} secondi nel file, {len(r)} valutati (con residuo ed etichetta), "
-          f"soglia {p['soglia']:.2f}, persistenza {p['persistenza']}"
-          + (f", soglia alta {alta:.2f}" if alta is not None else "") + "\n")
+    print(f"{len(r)} secondi valutati (con residuo ed etichetta)\n")
 
     m = metriche_campione(r["vero"], r["allarme"])
     eventi, allarmi = metriche_evento(r["vero"] == 1, r["allarme"])
     stampa_risultati(m, eventi, allarmi, len(r))
 
+    alta = p.get("soglia_alta")
     r.to_csv(cartella / "test1_risultati.csv")
     pd.Series(m, name="valore").to_csv(cartella / "test1_metriche.csv")
     grafico_test(r, p["soglia"], eventi, titolo, cartella / "test1.png", alta)
@@ -196,28 +251,169 @@ def valuta(modello, scaler, p, cartella, titolo="Test 1"):
     return r, m, eventi, allarmi
 
 
+def elenco_attacchi(test):
+    giorno, righe = ATTACCHI[test]
+    df = pd.DataFrame(righe, columns=["inizio", "fine", "attacco", "coinvolge_T1"])
+    for c in ("inizio", "fine"):
+        df[c] = pd.to_datetime(giorno + " " + df[c])
+    df.index = pd.RangeIndex(1, len(df) + 1, name="n")
+    return df
+
+
+def associa(attacchi, allarme):
+    """
+    Collega gli allarmi agli attacchi, con regole fissate prima del test:
+      durante         allarme tra l'inizio e la fine + TOLLERANZA
+      dopo            allarme iniziato piu' tardi, entro un ciclo dalla fine e prima
+                      dell'attacco seguente: forse un effetto tardivo, da verificare
+      falso allarme   tutto il resto
+    """
+    margine = pd.Timedelta(seconds=TOLLERANZA)
+    secondo = pd.Timedelta(seconds=1)
+    seguente = attacchi["inizio"].shift(-1).fillna(allarme.index[-1] + secondo)
+    limite = np.minimum(seguente, attacchi["fine"] + pd.Timedelta(seconds=CICLO))
+
+    tratti = []
+    for a, b in episodi(allarme, TOLLERANZA):
+        durante = [n for n, t in attacchi.iterrows()
+                   if a <= t["fine"] + margine and b >= t["inizio"]]
+        dopo = [n for n, t in attacchi.iterrows() if t["fine"] < a < limite[n]]
+        esito, n = (("durante", durante) if durante else
+                    ("dopo", dopo) if dopo else ("falso allarme", []))
+        tratti.append({"inizio": a, "fine": b, "esito": esito,
+                       "attacchi": ", ".join(map(str, n)),
+                       "durata_s": int((b - a).total_seconds()) + 1})
+    tratti = pd.DataFrame(tratti, columns=["inizio", "fine", "esito", "attacchi",
+                                           "durata_s"])
+
+    attacchi = attacchi.copy()
+    attacchi["esito"], attacchi["ritardo_s"] = "nessun allarme", np.nan
+    for n, t in attacchi.iterrows():
+        dentro = allarme.loc[t["inizio"]:t["fine"] + margine]
+        tardivi = tratti[(tratti["esito"] == "dopo")
+                         & (tratti["attacchi"] == str(n))]
+        if dentro.any():
+            # se l'allarme era gia' acceso non e' merito di questo attacco
+            gia = bool(allarme.get(t["inizio"] - secondo, False))
+            attacchi.loc[n, "esito"] = "gia' acceso" if gia else "allarme"
+            if not gia:
+                attacchi.loc[n, "ritardo_s"] = (dentro.idxmax()
+                                                - t["inizio"]).total_seconds()
+        elif len(tardivi):
+            attacchi.loc[n, "esito"] = "allarme tardivo"
+            attacchi.loc[n, "ritardo_s"] = (tardivi["inizio"].iloc[0]
+                                            - t["inizio"]).total_seconds()
+    return attacchi, tratti
+
+
+def valuta_elenco(modello, scaler, p, cartella, test, titolo):
+    """Test 3 e 4: confronta gli allarmi con l'elenco degli attacchi all'impianto."""
+    r = calcola_risultati(modello, scaler, p, f"phy_att_{test}.csv")
+    attacchi, tratti = associa(elenco_attacchi(test), r["allarme"])
+
+    print("\nAttacchi (* = coinvolge pompa 2, pompa 4 o PLC1, quindi il tank 1)")
+    for n, a in attacchi.iterrows():
+        ritardo = f" dopo {a['ritardo_s']:.0f} s" if pd.notna(a["ritardo_s"]) else ""
+        print(f"  {n:>2}{'*' if a['coinvolge_T1'] else ' '} {a['inizio']:%H:%M:%S} - "
+              f"{a['fine']:%H:%M:%S}  {a['attacco']:<30} {a['esito']}{ritardo}")
+    print("Episodi di allarme")
+    for t in tratti.itertuples():
+        print(f"  {t.inizio:%H:%M:%S} - {t.fine:%H:%M:%S}  {t.durata_s:>4} s  {t.esito}"
+              + (f" (attacco {t.attacchi})" if t.attacchi else ""))
+
+    rilevati = attacchi["esito"] == "allarme"
+    su_t1 = attacchi["coinvolge_T1"]
+    conta = tratti["esito"].value_counts()
+    falsi = int(conta.get("falso allarme", 0))
+    print(f"\nPer evento (tolleranza {TOLLERANZA} s)")
+    print(f"  Event recall     {rilevati.sum()}/{len(attacchi)} su tutti gli attacchi, "
+          f"{(rilevati & su_t1).sum()}/{su_t1.sum()} su quelli che coinvolgono T1")
+    print(f"  Event precision  {conta.get('durante', 0)}/{len(tratti)} episodi durante "
+          "un attacco")
+    if rilevati.any():
+        ritardi = attacchi.loc[rilevati, "ritardo_s"]
+        print(f"  Ritardo          mediano {ritardi.median():.0f} s, "
+              f"massimo {ritardi.max():.0f} s")
+    print(f"  Da verificare    {conta.get('dopo', 0)} episodi dopo un attacco: effetto "
+          "tardivo o falso allarme")
+    print(f"  Falsi allarmi    {falsi} episodi in {len(r) / 60:.0f} minuti "
+          f"(proiezione: {falsi * 86400 / len(r):.0f} al giorno)")
+    print("Attenzione: gli orari sono dell'impianto, non del tank 1. Un attacco senza "
+          "allarme\npuo' non aver avuto effetti su T1; un allarme durante un attacco "
+          "puo' essere una\ncoincidenza (es. a fine svuotamento). L'event recall va "
+          "quindi verificato sul grafico.")
+
+    base = f"test{test}"
+    r.to_csv(cartella / f"{base}_risultati.csv")
+    attacchi.to_csv(cartella / f"{base}_attacchi.csv")
+    tratti.to_csv(cartella / f"{base}_allarmi.csv", index=False)
+    grafico_test(r, p["soglia"], attacchi, titolo, cartella / f"{base}.png",
+                 p.get("soglia_alta"), "attacco all'impianto", numeri=True)
+    print(f"\nSalvati in {cartella}: {base}.png, {base}_risultati.csv, "
+          f"{base}_attacchi.csv, {base}_allarmi.csv")
+    return r, attacchi, tratti
+
+
+def chiedi(domanda, opzioni):
+    """Mostra un menu numerato e restituisce la chiave scelta."""
+    print(f"\n{domanda}")
+    chiavi = list(opzioni)
+    for i, chiave in enumerate(chiavi, 1):
+        print(f"  {i}) {opzioni[chiave]}")
+    while True:
+        try:
+            risposta = input(f"Scelta [1-{len(chiavi)}]: ").strip()
+        except EOFError:
+            raise SystemExit("\nNessuna risposta: usa --test e --metodo.")
+        if risposta.isdigit() and 1 <= int(risposta) <= len(chiavi):
+            return chiavi[int(risposta) - 1]
+        print("Scelta non valida.")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Valuta il rilevatore sul test 1")
+    parser = argparse.ArgumentParser(description="Valuta il rilevatore sui test")
+    parser.add_argument("--test", type=int, choices=(1, 3, 4))
+    parser.add_argument("--metodo", choices=("classico", "proposta"))
     parser.add_argument("--output", type=Path, default=OUTPUT, metavar="CARTELLA",
-                        help="cartella con i risultati di main.py e rilevatore.py")
-    cartella = parser.parse_args().output
-    nomi = ("scaler.csv", "lstm_tank1.keras", "soglia.json")
-    mancanti = [n for n in nomi if not (cartella / n).exists()]
+                        help="cartella con i risultati degli altri script")
+    args = parser.parse_args()
+    test = args.test or chiedi("Quale test?", {
+        1: "Test 1 (phy_att_1, con le label del tank 1)",
+        3: "Test 3 (phy_att_3, con l'elenco degli attacchi)",
+        4: "Test 4 (phy_att_4, con l'elenco degli attacchi)"})
+    metodo = args.metodo or chiedi("Quale metodo?", {
+        "classico": "Classico (orizzonte 10 s, soglia 99.5, persistenza 6)",
+        "proposta": "Proposta (orizzonte 5 s, doppia soglia)"})
+
+    if metodo == "classico":
+        rete, soglie = args.output / "lstm_tank1.keras", args.output / "soglia.json"
+        prima = "main.py e rilevatore.py"
+    else:
+        sens = args.output / "sensibilita"
+        rete, soglie = sens / "lstm_h5.keras", sens / "proposta" / "soglia.json"
+        prima = "main.py e sensibilita.py"
+    file_scaler = args.output / "scaler.csv"
+    mancanti = [str(f) for f in (file_scaler, rete, soglie) if not f.exists()]
     if mancanti:
-        raise SystemExit(f"Mancano in {cartella}: {', '.join(mancanti)}. "
-                         "Esegui prima main.py e rilevatore.py.")
-
-    from tensorflow import keras       # importato qui: serve solo per prevedere
-
-    modello = keras.models.load_model(cartella / "lstm_tank1.keras")
-    p = json.loads((cartella / "soglia.json").read_text(encoding="utf-8"))
+        raise SystemExit(f"Mancano: {', '.join(mancanti)}. Esegui prima {prima}.")
+    p = json.loads(soglie.read_text(encoding="utf-8"))
     if p.get("metodo") != "percentile":
         raise SystemExit("soglia.json viene da una versione precedente: "
                          "riesegui rilevatore.py.")
-    scaler = pd.read_csv(cartella / "scaler.csv", index_col=0)
 
-    print("=== Test 1: phy_att_1 ===")
-    valuta(modello, scaler, p, cartella)
+    from tensorflow import keras       # importato qui: serve solo per prevedere
+
+    modello = keras.models.load_model(rete)
+    scaler = pd.read_csv(file_scaler, index_col=0)
+    cartella = args.output / "valutazione" / f"test{test}_{metodo}"
+    cartella.mkdir(parents=True, exist_ok=True)
+
+    print(f"\n=== Test {test}, metodo {metodo} ===")
+    titolo = f"Test {test}, metodo {metodo}"
+    if test == 1:
+        valuta(modello, scaler, p, cartella, titolo)
+    else:
+        valuta_elenco(modello, scaler, p, cartella, test, titolo)
 
 
 if __name__ == "__main__":
