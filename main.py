@@ -76,7 +76,7 @@ def main():
     print(f"Salvate in: {OUTPUT / 'finestre.npz'}")
 
     print("\n=== 4. Addestramento della LSTM ===")
-    esegui_addestramento(dati, std[LIVELLO])
+    esegui_addestramento(dati, media[LIVELLO], std[LIVELLO])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from preprocessing import OUTPUT
+from scelta_finestra import H
 
 # --- Parametri ---------------------------------------------------------------
 FINESTRA = 30               # secondi di storia letti dalla rete
@@ -91,8 +92,42 @@ def grafico_storico(tabella, percorso):
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
 
-def esegui_addestramento(dati, std_livello):
-    """Addestra, salva modello, storico e grafico; restituisce il modello."""
+def grafico_previsione(X, y, previsto, media_livello, std_livello, percorso):
+    """T1 reale e previsto (sopra) ed errore di previsione (sotto)."""
+    # La rete prevede la variazione: il livello si ottiene sommando l'ultimo noto
+    ultimo = X[:, -1, 0]
+    reale = (ultimo + y) * std_livello + media_livello
+    stimato = (ultimo + previsto) * std_livello + media_livello
+    secondi = np.arange(len(y)) + X.shape[1] - 1 + H     # istante previsto
+    # Istanti in cui una pompa o la valvola cambia stato
+    comandi = X[:, -1, 1:]
+    cambi = np.flatnonzero((np.diff(comandi, axis=0) != 0).any(axis=1)) + 1
+
+    fig, (sopra, sotto) = plt.subplots(
+        2, 1, figsize=(10, 6), sharex=True, height_ratios=[2, 1])
+    sopra.plot(secondi, reale, color="#9a9a96", linewidth=4, label="reale")
+    sopra.plot(secondi, stimato, color="#2a78d6", linewidth=1.5, label="previsto")
+    sotto.plot(secondi, reale - stimato, color="#e34948", linewidth=1.2)
+    sotto.axhline(0, color="#888888", linewidth=0.8)
+    for ax in (sopra, sotto):
+        for i, c in enumerate(cambi):
+            ax.axvline(secondi[c], color="#888888", linewidth=0.8,
+                       linestyle=":", zorder=0, label="cambio di pompa o valvola" if i == 0 else None)
+        ax.grid(axis="y", color="#e6e6e3")
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+    sopra.set_ylabel("livello di T1\n(unità del sensore)")
+    sotto.set_ylabel("reale − previsto")
+    sotto.set_xlabel("secondi dall'inizio della validation")
+    sopra.set_title("Tank 1 sulla validation", loc="left")
+    sopra.legend(frameon=False, ncols=3, loc="lower right",
+                 bbox_to_anchor=(1, 1), borderaxespad=0)
+    fig.align_ylabels()
+    fig.savefig(percorso, dpi=150, bbox_inches="tight")
+
+
+def esegui_addestramento(dati, media_livello, std_livello):
+    """Addestra, salva modello, storico e grafici; restituisce il modello."""
     modello, tabella = addestra_finale(
         dati["X_train"], dati["y_train"], dati["X_valid"], dati["y_valid"])
     modello.save(FILE_MODELLO)
@@ -106,5 +141,9 @@ def esegui_addestramento(dati, std_livello):
         previsto = modello.predict(dati[f"X_{nome}"], verbose=0).ravel()
         print(f"  {nome}: LSTM {rmse(y - previsto) * std_livello:.1f}, "
               f"previsione banale {rmse(y) * std_livello:.1f}")
+    # previsto e y sono quelli della validation, l'ultima del ciclo
+    grafico_previsione(dati["X_valid"], y, previsto, media_livello, std_livello,
+                       OUTPUT / "previsione_validation.png")
+    print(f"Grafici salvati in: {OUTPUT}")
     print(f"Modello salvato in: {FILE_MODELLO}")
     return modello
