@@ -27,22 +27,37 @@ from scelta_finestra import H, LIVELLO, crea_finestre
 # --- Parametri ---------------------------------------------------------------
 PERCENTILE = 99.5       # circa 5 campioni normali su 1000 sopra la soglia
 PERSISTENZA = 6         # campioni consecutivi sopra la soglia (1 campione = 1 s)
+MARGINE_ALTA = 1.2      # soglia alta = massimo sulla calibrazione x 1.2 (facoltativa)
 
 
-def calcola_errori(modello, parte, std_livello):
+def calcola_errori(modello, parte, std_livello, h=H):
     """Errore (reale - previsto) in unita' del sensore, per istante previsto."""
     L = modello.input_shape[1]
-    X, y = crea_finestre(parte, L)
+    X, y = crea_finestre(parte, L, h=h)
     previsto = modello.predict(X, verbose=0).ravel()
-    # il primo istante previsto e' L - 1 + H: prima non c'e' residuo
-    return pd.Series((y - previsto) * std_livello, index=parte.index[L - 1 + H:],
+    # il primo istante previsto e' L - 1 + h: prima non c'e' residuo
+    return pd.Series((y - previsto) * std_livello, index=parte.index[L - 1 + h:],
                      name="errore")
 
 
-def calcola_allarme(residuo, soglia, persistenza=PERSISTENZA):
-    """Vero quando gli ultimi `persistenza` residui superano tutti la soglia."""
-    sopra = pd.Series(residuo) > soglia
-    return sopra.astype(int).rolling(persistenza).sum() == persistenza
+def calcola_allarme(residuo, soglia, persistenza=PERSISTENZA, soglia_alta=None):
+    """
+    Vero quando gli ultimi `persistenza` residui superano tutti la soglia.
+    Se c'e' anche una soglia alta, basta un solo residuo che la supera.
+    """
+    residuo = pd.Series(residuo)
+    allarme = (residuo > soglia).astype(int).rolling(persistenza).sum() == persistenza
+    if soglia_alta is not None:
+        allarme = allarme | (residuo > soglia_alta)
+    return allarme
+
+
+def calibra(residuo, finestra, h=H, persistenza=PERSISTENZA, doppia_soglia=False):
+    """Parametri dell'allarme, ricavati dal residuo sulla calibrazione."""
+    return {"metodo": "percentile", "finestra": finestra, "orizzonte": h,
+            "percentile": PERCENTILE, "persistenza": persistenza,
+            "soglia": float(np.percentile(residuo, PERCENTILE)),
+            "soglia_alta": float(residuo.max() * MARGINE_ALTA) if doppia_soglia else None}
 
 
 def numero_ciclo(parte):
@@ -111,15 +126,13 @@ def main():
         print(f"{testo}: {n} secondi su {totale} ({n / totale:.1%})")
 
     print("\n=== 3. Soglia finale (tutti i cicli) ===")
-    soglia = float(np.percentile(residuo, PERCENTILE))
+    parametri = calibra(residuo, modello.input_shape[1])
+    soglia = parametri["soglia"]
     allarme = calcola_allarme(residuo, soglia)
     print(f"{PERCENTILE} percentile -> SOGLIA {soglia:.2f}")
     print(f"Sulla calibrazione: {(residuo > soglia).sum()} secondi sopra la soglia, "
           f"{allarme.sum()} in allarme con persistenza {PERSISTENZA}")
 
-    parametri = {"metodo": "percentile", "finestra": modello.input_shape[1],
-                 "orizzonte": H, "percentile": PERCENTILE,
-                 "persistenza": PERSISTENZA, "soglia": soglia}
     (cartella / "soglia.json").write_text(json.dumps(parametri, indent=2),
                                           encoding="utf-8")
     pd.DataFrame({"residuo": residuo, "allarme": allarme}).to_csv(

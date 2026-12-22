@@ -24,10 +24,10 @@ SEMI = [0, 1, 2]                # ogni prova e' ripetuta con 3 semi casuali
 TOLLERANZA = 0.05               # errori entro il 5% dal migliore = equivalenti
 
 
-def crea_finestre(df, L, storia=None):
+def crea_finestre(df, L, storia=None, h=H):
     """
-    X: (esempi, L, 4) = livello passato + attuatori spostati avanti di H secondi
-    y: (esempi,)      = livello(t+H) - livello(t)
+    X: (esempi, L, 4) = livello passato + attuatori spostati avanti di h secondi
+    y: (esempi,)      = livello(t+h) - livello(t)
 
     storia: secondi da saltare all'inizio (almeno L). Usare lo stesso valore per
     finestre diverse permette di confrontarle sugli stessi istanti.
@@ -37,11 +37,11 @@ def crea_finestre(df, L, storia=None):
         raise ValueError("storia deve essere almeno L")
     liv = df[LIVELLO].to_numpy("float32")
     att = df[ATTUATORI].to_numpy("float32")
-    istanti = range(storia - 1, len(df) - H)
+    istanti = range(storia - 1, len(df) - h)
     X = np.stack([
-        np.column_stack([liv[t-L+1 : t+1], att[t-L+1+H : t+1+H]])
+        np.column_stack([liv[t-L+1 : t+1], att[t-L+1+h : t+1+h]])
         for t in istanti])
-    y = np.array([liv[t+H] - liv[t] for t in istanti])
+    y = np.array([liv[t+h] - liv[t] for t in istanti])
     return X, y
 
 

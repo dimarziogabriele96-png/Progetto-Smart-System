@@ -44,25 +44,26 @@ def crea_modello(forma_ingresso):
     return modello
 
 
-def addestra_finale(X_train, y_train, X_valid, y_valid):
+def addestra_finale(X_train, y_train, X_valid, y_valid, verbose=2):
     """Restituisce il modello con i pesi migliori e lo storico per epoca."""
     from tensorflow import keras
 
     keras.backend.clear_session()
     keras.utils.set_random_seed(SEME)
     modello = crea_modello(X_train.shape[1:])
-    modello.summary()
+    if verbose:
+        modello.summary()
     callbacks = [
         keras.callbacks.ReduceLROnPlateau(
             monitor="val_loss", factor=FATTORE_LR, patience=PAZIENZA_LR,
-            min_delta=0, min_lr=LR_MINIMO, verbose=1),
+            min_delta=0, min_lr=LR_MINIMO, verbose=min(verbose, 1)),
         keras.callbacks.EarlyStopping(
             monitor="val_loss", patience=PAZIENZA_STOP,
-            restore_best_weights=True, verbose=1),
+            restore_best_weights=True, verbose=min(verbose, 1)),
     ]
     storico = modello.fit(
         X_train, y_train, validation_data=(X_valid, y_valid),
-        epochs=EPOCHE_MAX, batch_size=BATCH, callbacks=callbacks, verbose=2)
+        epochs=EPOCHE_MAX, batch_size=BATCH, callbacks=callbacks, verbose=verbose)
     tabella = pd.DataFrame(storico.history)
     tabella.index = pd.RangeIndex(1, len(tabella) + 1, name="epoca")
     return modello, tabella

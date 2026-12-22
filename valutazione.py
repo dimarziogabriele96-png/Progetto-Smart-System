@@ -123,7 +123,7 @@ def stampa_risultati(m, eventi, allarmi, secondi):
               f"{'corretto' if a.corretto else 'FALSO ALLARME'}")
 
 
-def grafico_test(r, soglia, eventi, titolo, percorso):
+def grafico_test(r, soglia, eventi, titolo, percorso, soglia_alta=None):
     """Livello, residuo con soglia e allarmi; bande rosse = anomalie vere."""
     minuti = (r.index - r.index[0]).total_seconds() / 60
     fig, assi = plt.subplots(3, 1, figsize=(13, 8.5), sharex=True,
@@ -136,6 +136,9 @@ def grafico_test(r, soglia, eventi, titolo, percorso):
     livello.set_title(titolo, loc="left")
     residuo.plot(minuti, r["residuo"], lw=0.9, color=SCURO)
     residuo.axhline(soglia, color=ARANCIO, ls="--", label=f"soglia = {soglia:.1f}")
+    if soglia_alta is not None:
+        residuo.axhline(soglia_alta, color=ROSSO, ls=":",
+                        label=f"soglia alta = {soglia_alta:.1f}")
     residuo.set_ylabel("residuo")
     allarmi.fill_between(minuti, 0, r["allarme"].astype(int), step="mid",
                          color=ARANCIO, alpha=0.8)
@@ -153,6 +156,44 @@ def grafico_test(r, soglia, eventi, titolo, percorso):
     residuo.legend(loc="upper right")
     fig.align_ylabels()
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
+
+
+def valuta(modello, scaler, p, cartella, titolo="Test 1"):
+    """
+    Valuta sul test 1 un modello con i parametri di allarme p, stampa le metriche
+    e salva grafici e tabelle in cartella. Restituisce risultati e metriche.
+    """
+    X = carica(CARTELLA / "phy_att_1.csv")
+    # Normalizzazione con media e std del training
+    errori = calcola_errori(modello, normalizza(X, scaler["media"], scaler["std"]),
+                            scaler.loc[LIVELLO, "std"], p["orizzonte"])
+    alta = p.get("soglia_alta")
+    r = pd.DataFrame({"reale": X[LIVELLO].loc[errori.index], "errore": errori})
+    r["previsto"] = r["reale"] - r["errore"]
+    r["residuo"] = errori.abs()
+    r["allarme"] = calcola_allarme(r["residuo"], p["soglia"], p["persistenza"], alta)
+
+    # Unione per orario: i due file non hanno le stesse righe
+    r = r.join(carica_etichette(CARTELLA / "label_1.csv").rename("vero"), how="inner")
+    print(f"{len(X)} secondi nel file, {len(r)} valutati (con residuo ed etichetta), "
+          f"soglia {p['soglia']:.2f}, persistenza {p['persistenza']}"
+          + (f", soglia alta {alta:.2f}" if alta is not None else "") + "\n")
+
+    m = metriche_campione(r["vero"], r["allarme"])
+    eventi, allarmi = metriche_evento(r["vero"] == 1, r["allarme"])
+    stampa_risultati(m, eventi, allarmi, len(r))
+
+    r.to_csv(cartella / "test1_risultati.csv")
+    pd.Series(m, name="valore").to_csv(cartella / "test1_metriche.csv")
+    grafico_test(r, p["soglia"], eventi, titolo, cartella / "test1.png", alta)
+    # Ingrandimento: dal minuto prima del primo evento a 3 minuti dopo l'ultimo
+    zoom = r.loc[eventi["inizio"].min() - pd.Timedelta(minutes=1):
+                 eventi["fine"].max() + pd.Timedelta(minutes=3)]
+    grafico_test(zoom, p["soglia"], eventi, f"{titolo}, intorno all'anomalia",
+                 cartella / "test1_zoom.png", alta)
+    print(f"\nSalvati in {cartella}: test1.png, test1_zoom.png, "
+          "test1_risultati.csv, test1_metriche.csv")
+    return r, m, eventi, allarmi
 
 
 def main():
@@ -176,34 +217,7 @@ def main():
     scaler = pd.read_csv(cartella / "scaler.csv", index_col=0)
 
     print("=== Test 1: phy_att_1 ===")
-    X = carica(CARTELLA / "phy_att_1.csv")
-    # Normalizzazione con media e std del training
-    errori = calcola_errori(modello, normalizza(X, scaler["media"], scaler["std"]),
-                            scaler.loc[LIVELLO, "std"])
-    r = pd.DataFrame({"reale": X[LIVELLO].loc[errori.index], "errore": errori})
-    r["previsto"] = r["reale"] - r["errore"]
-    r["residuo"] = errori.abs()
-    r["allarme"] = calcola_allarme(r["residuo"], p["soglia"], p["persistenza"])
-
-    # Unione per orario: i due file non hanno le stesse righe
-    r = r.join(carica_etichette(CARTELLA / "label_1.csv").rename("vero"), how="inner")
-    print(f"{len(X)} secondi nel file, {len(r)} valutati (con residuo ed etichetta), "
-          f"soglia {p['soglia']:.2f}, persistenza {p['persistenza']}\n")
-
-    m = metriche_campione(r["vero"], r["allarme"])
-    eventi, allarmi = metriche_evento(r["vero"] == 1, r["allarme"])
-    stampa_risultati(m, eventi, allarmi, len(r))
-
-    r.to_csv(cartella / "test1_risultati.csv")
-    pd.Series(m, name="valore").to_csv(cartella / "test1_metriche.csv")
-    grafico_test(r, p["soglia"], eventi, "Test 1", cartella / "test1.png")
-    # Ingrandimento: dal minuto prima del primo evento a 3 minuti dopo l'ultimo
-    zoom = r.loc[eventi["inizio"].min() - pd.Timedelta(minutes=1):
-                 eventi["fine"].max() + pd.Timedelta(minutes=3)]
-    grafico_test(zoom, p["soglia"], eventi, "Test 1, intorno all'anomalia",
-                 cartella / "test1_zoom.png")
-    print(f"\nSalvati in {cartella}: test1.png, test1_zoom.png, "
-          "test1_risultati.csv, test1_metriche.csv")
+    valuta(modello, scaler, p, cartella)
 
 
 if __name__ == "__main__":
