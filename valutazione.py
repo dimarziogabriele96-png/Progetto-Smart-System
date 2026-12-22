@@ -8,6 +8,7 @@ Test:
 Metodo:
   classico  orizzonte 10 s, soglia al 99.5 percentile, persistenza 6
   proposta  orizzonte 5 s e doppia soglia (rete e soglie di sensibilita.py)
+  ensemble  proposta + LSTM su T5 + regola sulla pompa 6 (ablation.py); solo test 3
 
 Qui non si addestra e non si tara nulla: reti e soglie sono gia' fissate.
 
@@ -371,6 +372,58 @@ def valuta_elenco(modello, scaler, p, cartella, test, titolo):
     return r, attacchi, tratti
 
 
+def valuta_ensemble(output, cartella, test, titolo):
+    """Test 3 con l'ensemble: allarme quando scatta almeno un componente."""
+    from ablation import disegna, prepara      # qui: ablation importa questo modulo
+
+    d = prepara(output, test)
+    per_comp = pd.DataFrame(d["allarmi"]).fillna(False).astype(bool)
+    allarme = per_comp.any(axis=1)
+    # Allarmi che un componente da' durante un attacco di cui vede l'effetto
+    validi = (per_comp & ~pd.DataFrame(d["estranei"]).astype(bool)).any(axis=1)
+    ritardi = pd.DataFrame(d["ritardi"]).reindex(d["attacchi"].index)
+    attacchi = d["attacchi"][["inizio", "fine", "attacco"]].copy()
+    attacchi["ritardo_s"] = ritardi.min(axis=1)
+    attacchi["rilevato_da"] = [" + ".join(riga.dropna().index)
+                               for _, riga in ritardi.iterrows()]
+    tratti = pd.DataFrame([
+        {"inizio": a, "fine": b, "durata_s": int((b - a).total_seconds()) + 1,
+         "componenti": " + ".join(per_comp.columns[per_comp.loc[a:b].any()]),
+         "corretto": bool(validi.loc[a:b].any())}
+        for a, b in episodi(allarme, TOLLERANZA)],
+        columns=["inizio", "fine", "durata_s", "componenti", "corretto"])
+
+    print("\nAttacchi")
+    for n, a in attacchi.iterrows():
+        esito = (f"allarme dopo {a['ritardo_s']:.0f} s ({a['rilevato_da']})"
+                 if a["rilevato_da"] else "non rilevato")
+        print(f"  {n:>2} {a['inizio']:%H:%M:%S} - {a['fine']:%H:%M:%S}  "
+              f"{a['attacco']:<30} {esito}")
+    print("Episodi di allarme")
+    for t in tratti.itertuples():
+        print(f"  {t.inizio:%H:%M:%S} - {t.fine:%H:%M:%S}  {t.durata_s:>4} s  "
+              f"{'corretto' if t.corretto else 'estraneo agli attacchi'} "
+              f"({t.componenti})")
+    rilevati, corretti = attacchi["ritardo_s"].notna(), int(tratti["corretto"].sum())
+    print(f"\nPer evento (tolleranza {TOLLERANZA} s)")
+    print(f"  Event recall     {rilevati.sum()}/{len(attacchi)} su tutti gli attacchi")
+    print(f"  Event precision  {corretti}/{len(tratti)} episodi corretti")
+    if rilevati.any():
+        print(f"  Ritardo          mediano {attacchi['ritardo_s'].median():.0f} s, "
+              f"massimo {attacchi['ritardo_s'].max():.0f} s")
+    print(f"  Estranei         {len(tratti) - corretti} episodi in "
+          f"{len(allarme) / 60:.0f} minuti")
+
+    base = f"test{test}"
+    per_comp.assign(ensemble=allarme).to_csv(cartella / f"{base}_risultati.csv")
+    attacchi.to_csv(cartella / f"{base}_attacchi.csv")
+    tratti.to_csv(cartella / f"{base}_allarmi.csv", index=False)
+    disegna(d, titolo, cartella / f"{base}.png")
+    print(f"\nSalvati in {cartella}: {base}.png, {base}_risultati.csv, "
+          f"{base}_attacchi.csv, {base}_allarmi.csv")
+    return attacchi, tratti
+
+
 def chiedi(domanda, opzioni):
     """Mostra un menu numerato e restituisce la chiave scelta."""
     print(f"\n{domanda}")
@@ -390,7 +443,7 @@ def chiedi(domanda, opzioni):
 def main():
     parser = argparse.ArgumentParser(description="Valuta il rilevatore sui test")
     parser.add_argument("--test", type=int, choices=(1, 3, 4))
-    parser.add_argument("--metodo", choices=("classico", "proposta"))
+    parser.add_argument("--metodo", choices=("classico", "proposta", "ensemble"))
     parser.add_argument("--output", type=Path, default=OUTPUT, metavar="CARTELLA",
                         help="cartella con i risultati degli altri script")
     args = parser.parse_args()
@@ -398,9 +451,21 @@ def main():
         1: "Test 1 (phy_att_1, con le label del tank 1)",
         3: "Test 3 (phy_att_3, con l'elenco degli attacchi)",
         4: "Test 4 (phy_att_4, con l'elenco degli attacchi)"})
-    metodo = args.metodo or chiedi("Quale metodo?", {
-        "classico": "Classico (orizzonte 10 s, soglia 99.5, persistenza 6)",
-        "proposta": "Proposta (orizzonte 5 s, doppia soglia)"})
+    metodi = {"classico": "Classico (orizzonte 10 s, soglia 99.5, persistenza 6)",
+              "proposta": "Proposta (orizzonte 5 s, doppia soglia)"}
+    if test == 3:
+        metodi["ensemble"] = "Ensemble (proposta + rete su T5 + regola pompa 6)"
+    metodo = args.metodo or chiedi("Quale metodo?", metodi)
+    if metodo not in metodi:
+        parser.error("il metodo ensemble e' disponibile solo per il test 3")
+
+    titolo = f"Test {test}, metodo {metodo}"
+    cartella = args.output / "valutazione" / f"test{test}_{metodo}"
+    if metodo == "ensemble":
+        print(f"\n=== {titolo} ===")
+        cartella.mkdir(parents=True, exist_ok=True)
+        valuta_ensemble(args.output, cartella, test, titolo)
+        return
 
     if metodo == "classico":
         rete, soglie = args.output / "lstm_tank1.keras", args.output / "soglia.json"
@@ -422,11 +487,9 @@ def main():
 
     modello = keras.models.load_model(rete)
     scaler = pd.read_csv(file_scaler, index_col=0)
-    cartella = args.output / "valutazione" / f"test{test}_{metodo}"
     cartella.mkdir(parents=True, exist_ok=True)
 
-    print(f"\n=== Test {test}, metodo {metodo} ===")
-    titolo = f"Test {test}, metodo {metodo}"
+    print(f"\n=== {titolo} ===")
     if test == 1:
         valuta(modello, scaler, p, cartella, titolo)
     else:

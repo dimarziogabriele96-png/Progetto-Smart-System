@@ -117,15 +117,13 @@ def grafico(X, residuo, p, regola, allarmi, attacchi, titolo, percorso):
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Ablation dell'ensemble")
-    parser.add_argument("--test", type=int, choices=(3, 4), default=3)
-    parser.add_argument("--output", type=Path, default=OUTPUT, metavar="CARTELLA")
-    parser.add_argument("--riaddestra", action="store_true",
-                        help="rifa' la rete su T5 e la regola (es. dopo main.py)")
-    args = parser.parse_args()
-    cartella, sens = args.output / "ensemble", args.output / "sensibilita"
-    file = {"scaler": args.output / "scaler.csv", "rete T1": sens / "lstm_h5.keras",
+def prepara(output, test, riaddestra=False):
+    """
+    Carica i componenti (creando quelli che mancano) e calcola i loro allarmi sul
+    test. Usata anche da valutazione.py --metodo ensemble.
+    """
+    cartella, sens = output / "ensemble", output / "sensibilita"
+    file = {"scaler": output / "scaler.csv", "rete T1": sens / "lstm_h5.keras",
             "soglie T1": sens / "proposta" / "soglia.json",
             "T5": cartella / "t5.json", "regola": cartella / "regola_p6.json"}
     mancanti = [str(file[n]) for n in ("scaler", "rete T1", "soglie T1")
@@ -133,22 +131,22 @@ def main():
     if mancanti:
         raise SystemExit(f"Mancano: {', '.join(mancanti)}. Esegui prima main.py "
                          "e sensibilita.py.")
-    if args.riaddestra or not file["T5"].exists():
+    if riaddestra or not file["T5"].exists():
         print("=== Rete su T5 (un minuto o due) ===", flush=True)
-        esegui_rete_t5(args.output)
-    if args.riaddestra or not file["regola"].exists():
+        esegui_rete_t5(output)
+    if riaddestra or not file["regola"].exists():
         print("=== Regola sulla pompa 6 ===")
-        esegui_regola(args.output)
+        esegui_regola(output)
 
     from tensorflow import keras       # importato qui: serve solo per prevedere
 
     leggi = lambda f: json.loads(f.read_text(encoding="utf-8"))
     p1, t5, regola = leggi(file["soglie T1"]), leggi(file["T5"]), leggi(file["regola"])
     scaler = pd.read_csv(file["scaler"], index_col=0)
-    X = carica(CARTELLA / f"phy_att_{args.test}.csv")
+    X = carica(CARTELLA / f"phy_att_{test}.csv")
     Z = normalizza(X, scaler["media"], scaler["std"])
-    attacchi = elenco_attacchi(args.test)
-    visibili = {"T1": attacchi.index[attacchi["visibile_T1"]], **VISIBILI[args.test]}
+    attacchi = elenco_attacchi(test)
+    visibili = {"T1": attacchi.index[attacchi["visibile_T1"]], **VISIBILI[test]}
 
     _, a1 = residuo_e_allarme(keras.models.load_model(file["rete T1"]), p1, Z,
                               scaler.loc[LIVELLO, "std"])
@@ -162,6 +160,27 @@ def main():
     ritardi, estranei = {}, {}
     for c, allarme in allarmi.items():
         ritardi[c], estranei[c] = valuta_componente(attacchi, allarme, visibili[c])
+    return {"X": X, "attacchi": attacchi, "visibili": visibili, "allarmi": allarmi,
+            "ritardi": ritardi, "estranei": estranei, "reti5": reti5,
+            "scelto": t5["scelto"], "p5": p5, "residuo5": residuo5, "regola": regola,
+            "cartella": cartella}
+
+
+def disegna(d, titolo, percorso):
+    grafico(d["X"], d["residuo5"], d["p5"], d["regola"], d["allarmi"], d["attacchi"],
+            titolo, percorso)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Ablation dell'ensemble")
+    parser.add_argument("--test", type=int, choices=(3, 4), default=3)
+    parser.add_argument("--output", type=Path, default=OUTPUT, metavar="CARTELLA")
+    parser.add_argument("--riaddestra", action="store_true",
+                        help="rifa' la rete su T5 e la regola (es. dopo main.py)")
+    args = parser.parse_args()
+    d = prepara(args.output, args.test, args.riaddestra)
+    attacchi, allarmi, visibili = d["attacchi"], d["allarmi"], d["visibili"]
+    ritardi, estranei, cartella = d["ritardi"], d["estranei"], d["cartella"]
 
     print(f"=== Test {args.test}: ritardo in secondi per componente ===")
     per_attacco = pd.DataFrame(ritardi).reindex(attacchi.index)
@@ -178,17 +197,16 @@ def main():
                                       episodi(serie, TOLLERANZA)) or "nessuno"))
 
     print("\n=== La rete su T5 dipende dal seme? ===")
-    for seme, (p, _, allarme) in reti5.items():
+    for seme, (p, _, allarme) in d["reti5"].items():
         r, falsi = valuta_componente(attacchi, allarme, visibili["T5"])
-        print(f"  seme {seme}{' (scelto)' if seme == t5['scelto'] else ''}: attacchi "
+        print(f"  seme {seme}{' (scelto)' if seme == d['scelto'] else ''}: attacchi "
               f"{', '.join(f'{n} ({s:.0f} s)' for n, s in r.items()) or 'nessuno'}; "
               f"{len(episodi(falsi, TOLLERANZA))} episodi estranei")
 
     base = f"test{args.test}"
     tabella.to_csv(cartella / f"{base}_ablation.csv", index=False)
     per_attacco.to_csv(cartella / f"{base}_ritardi.csv")
-    grafico(X, residuo5, p5, regola, allarmi, attacchi,
-            f"Test {args.test}, ensemble: T5, T7 e allarmi", cartella / f"{base}.png")
+    disegna(d, f"Test {args.test}, ensemble: T5, T7 e allarmi", cartella / f"{base}.png")
     print(f"\nSalvati in {cartella}: {base}_ablation.csv, {base}_ritardi.csv, {base}.png")
 
 
