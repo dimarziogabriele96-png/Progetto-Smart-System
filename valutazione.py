@@ -7,8 +7,10 @@ Test:
   4  phy_att_4, con l'elenco degli attacchi all'impianto (project.pdf)
 Metodo:
   classico  orizzonte 10 s, soglia al 99.5 percentile, persistenza 6
-  proposta  orizzonte 5 s e doppia soglia (rete e soglie di sensibilita.py)
-  ensemble  proposta + LSTM su T5 + regola sulla pompa 6 (ablation.py); solo test 3
+  avanzato  orizzonte 5 s e doppia soglia (rete e soglie di sensibilita.py)
+  ensemble  avanzato + LSTM su T5 + regola sulla pompa 6 (ablation.py); solo test 3
+  nominale  avanzato, ma l'allarme vale solo se anche la variazione del livello e'
+            fuori dai limiti osservati nei dati nominali; solo test 4
 
 Qui non si addestra e non si tara nulla: reti e soglie sono gia' fissate.
 
@@ -19,7 +21,7 @@ Metriche (dal PDF del corso, "Performance evaluation"):
 
 Uso (serve TensorFlow):
   python valutazione.py                               chiede test e metodo
-  python valutazione.py --test 3 --metodo proposta    senza domande
+  python valutazione.py --test 3 --metodo avanzato    senza domande
   python valutazione.py --output CARTELLA             usa un'altra cartella
 """
 import argparse
@@ -30,14 +32,21 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from preprocessing import CARTELLA, OUTPUT, carica, normalizza
+from preprocessing import CARTELLA, OUTPUT, carica, dividi, normalizza
 from rilevatore import calcola_allarme, calcola_errori
-from scelta_finestra import LIVELLO
+from scelta_finestra import ATTUATORI, LIVELLO
 
 # Un valore anomalo resta in memoria per finestra + orizzonte = 30 + 10 secondi.
 # Un allarme entro questo tempo dalla fine dell'evento e' attribuito all'evento;
 # allarmi piu' vicini di cosi' formano un solo episodio.
 TOLLERANZA = 40
+
+# Metodo nominale: i limiti si ricavano dagli istanti nominali con gli stessi comandi
+# e un livello di partenza simile, poi si allargano. Con MARGINE = 1 si aggiunge per
+# lato una volta l'ampiezza dell'intervallo nominale, come in regola_p6.py.
+RAGGIO = 75             # differenza massima di livello, in unita' del sensore
+MARGINE = 1.0
+MIN_ESEMPI = 3          # con meno esempi nominali l'allarme non viene annullato
 
 # Durata tipica di un ciclo del tank 1, in secondi: l'effetto di un attacco puo'
 # comparire solo quando il ciclo arriva alla fase che usa il componente colpito.
@@ -230,6 +239,37 @@ def calcola_risultati(modello, scaler, p, nome_file):
     return r
 
 
+def variazioni(X, h):
+    """Per ogni istante: livello h secondi prima, variazione e comandi prima e dopo."""
+    stato = X[ATTUATORI].astype(int).astype(str).agg("".join, axis=1)
+    prima = X[LIVELLO].shift(h)
+    return pd.DataFrame({"livello": prima, "variazione": X[LIVELLO] - prima,
+                         "comandi": stato.shift(h) + ">" + stato}).dropna()
+
+
+def variazione_nominale(X, h):
+    """
+    Vero dove il livello, negli ultimi h secondi, e' cambiato come nei dati nominali.
+    I limiti vengono solo da training e validation di phy_norm.
+    """
+    parti = dividi(carica(CARTELLA / "phy_norm.csv"))
+    nominali = pd.concat([variazioni(parti[n], h) for n in ("train", "valid")])
+    gruppi = dict(list(nominali.groupby("comandi")))
+    v = variazioni(X, h)
+    esito = []
+    for livello, variazione, comandi in zip(v["livello"], v["variazione"], v["comandi"]):
+        g = gruppi.get(comandi)
+        simili = (g.loc[(g["livello"] - livello).abs() <= RAGGIO, "variazione"]
+                  if g is not None else [])
+        if len(simili) < MIN_ESEMPI:
+            esito.append(False)
+            continue
+        basso, alto = simili.min(), simili.max()
+        margine = MARGINE * (alto - basso)
+        esito.append(basso - margine <= variazione <= alto + margine)
+    return pd.Series(esito, index=v.index)
+
+
 def valuta(modello, scaler, p, cartella, titolo="Test 1"):
     """
     Test 1: confronta gli allarmi con le etichette del tank 1, stampa le metriche
@@ -319,9 +359,18 @@ def associa(attacchi, allarme):
     return attacchi, tratti
 
 
-def valuta_elenco(modello, scaler, p, cartella, test, titolo):
-    """Test 3 e 4: confronta gli allarmi con l'elenco degli attacchi all'impianto."""
+def valuta_elenco(modello, scaler, p, cartella, test, titolo, nominale=False):
+    """
+    Test 3 e 4: confronta gli allarmi con l'elenco degli attacchi all'impianto.
+    Con nominale=True annulla gli allarmi in cui il livello cambia in modo nominale.
+    """
     r = calcola_risultati(modello, scaler, p, f"phy_att_{test}.csv")
+    if nominale:
+        prima = int(r["allarme"].sum())
+        X = carica(CARTELLA / f"phy_att_{test}.csv")
+        r["allarme"] &= ~variazione_nominale(X, p["orizzonte"]).loc[r.index]
+        print(f"Controllo nominale: annullati {prima - int(r['allarme'].sum())} secondi "
+              f"di allarme su {prima}")
     attacchi, tratti = associa(elenco_attacchi(test), r["allarme"])
 
     print("\nAttacchi (* = coinvolge pompa 2, pompa 4 o PLC1; v = visibile su T1)")
@@ -443,7 +492,8 @@ def chiedi(domanda, opzioni):
 def main():
     parser = argparse.ArgumentParser(description="Valuta il rilevatore sui test")
     parser.add_argument("--test", type=int, choices=(1, 3, 4))
-    parser.add_argument("--metodo", choices=("classico", "proposta", "ensemble"))
+    parser.add_argument("--metodo", choices=("classico", "avanzato", "ensemble",
+                                               "nominale"))
     parser.add_argument("--output", type=Path, default=OUTPUT, metavar="CARTELLA",
                         help="cartella con i risultati degli altri script")
     args = parser.parse_args()
@@ -452,12 +502,15 @@ def main():
         3: "Test 3 (phy_att_3, con l'elenco degli attacchi)",
         4: "Test 4 (phy_att_4, con l'elenco degli attacchi)"})
     metodi = {"classico": "Classico (orizzonte 10 s, soglia 99.5, persistenza 6)",
-              "proposta": "Proposta (orizzonte 5 s, doppia soglia)"}
+              "avanzato": "Avanzato (orizzonte 5 s, doppia soglia)"}
     if test == 3:
-        metodi["ensemble"] = "Ensemble (proposta + rete su T5 + regola pompa 6)"
+        metodi["ensemble"] = "Ensemble (avanzato + rete su T5 + regola pompa 6)"
+    if test == 4:
+        metodi["nominale"] = "Nominale (avanzato + controllo sui dati nominali)"
     metodo = args.metodo or chiedi("Quale metodo?", metodi)
     if metodo not in metodi:
-        parser.error("il metodo ensemble e' disponibile solo per il test 3")
+        solo = {"ensemble": 3, "nominale": 4}[metodo]
+        parser.error(f"il metodo {metodo} e' disponibile solo per il test {solo}")
 
     titolo = f"Test {test}, metodo {metodo}"
     cartella = args.output / "valutazione" / f"test{test}_{metodo}"
@@ -472,7 +525,7 @@ def main():
         prima = "main.py e rilevatore.py"
     else:
         sens = args.output / "sensibilita"
-        rete, soglie = sens / "lstm_h5.keras", sens / "proposta" / "soglia.json"
+        rete, soglie = sens / "lstm_h5.keras", sens / "avanzato" / "soglia.json"
         prima = "main.py e sensibilita.py"
     file_scaler = args.output / "scaler.csv"
     mancanti = [str(f) for f in (file_scaler, rete, soglie) if not f.exists()]
@@ -493,7 +546,8 @@ def main():
     if test == 1:
         valuta(modello, scaler, p, cartella, titolo)
     else:
-        valuta_elenco(modello, scaler, p, cartella, test, titolo)
+        valuta_elenco(modello, scaler, p, cartella, test, titolo,
+                      nominale=metodo == "nominale")
 
 
 if __name__ == "__main__":

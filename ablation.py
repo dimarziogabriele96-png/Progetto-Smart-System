@@ -1,7 +1,7 @@
 """
 Ablation: quali attacchi si rilevano aggiungendo componenti alla rete su T1.
 
-  T1      rete proposta sul tank 1    (sensibilita.py)
+  T1      rete avanzata sul tank 1    (sensibilita.py)
   T5      LSTM sul tank 5             (rete_t5.py)
   regola  logica della pompa 6        (regola_p6.py)
 L'ensemble da' l'allarme quando lo da' almeno un componente.
@@ -40,7 +40,7 @@ VISIBILI = {
     4: {"T5": [6, 8, 10], "regola": [11]},
 }
 VARIANTI = {
-    "solo T1 (proposta)": ["T1"],
+    "solo T1 (avanzato)": ["T1"],
     "solo T5": ["T5"],
     "solo regola": ["regola"],
     "T1 + T5": ["T1", "T5"],
@@ -124,7 +124,7 @@ def prepara(output, test, riaddestra=False):
     """
     cartella, sens = output / "ensemble", output / "sensibilita"
     file = {"scaler": output / "scaler.csv", "rete T1": sens / "lstm_h5.keras",
-            "soglie T1": sens / "proposta" / "soglia.json",
+            "soglie T1": sens / "avanzato" / "soglia.json",
             "T5": cartella / "t5.json", "regola": cartella / "regola_p6.json"}
     mancanti = [str(file[n]) for n in ("scaler", "rete T1", "soglie T1")
                 if not file[n].exists()]

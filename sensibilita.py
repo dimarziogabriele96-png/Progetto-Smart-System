@@ -6,7 +6,7 @@ Ogni esperimento cambia una sola scelta rispetto alla configurazione base:
   2. doppia soglia: allarme immediato se il residuo supera anche la soglia alta
      (massimo sulla calibrazione x 1.2)
   3. orizzonte di previsione: 5 secondi invece di 10 (rete riaddestrata)
-Alla fine la proposta unisce doppia soglia e orizzonte di 5 secondi.
+Alla fine il metodo avanzato unisce doppia soglia e orizzonte di 5 secondi.
 
 Le soglie vengono sempre ricalcolate sulla calibrazione, mai sul test.
 Ogni configurazione passa da valutazione.py, che ne salva i grafici.
@@ -35,7 +35,7 @@ CONFIGURAZIONI = {      # nome: (orizzonte, persistenza, doppia soglia)
     "persistenza_3": (H, 3, False),
     "doppia_soglia": (H, PERSISTENZA, True),
     "orizzonte_5": (H_CORTO, PERSISTENZA, False),
-    "proposta": (H_CORTO, PERSISTENZA, True),
+    "avanzato": (H_CORTO, PERSISTENZA, True),
 }
 
 

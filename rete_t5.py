@@ -1,7 +1,7 @@
 """
 Ablation, componente 1: LSTM sul tank 5.
 
-Stesso metodo della proposta sul tank 1 (finestra 30 s, orizzonte 5 s, doppia
+Stesso metodo avanzato usato sul tank 1 (finestra 30 s, orizzonte 5 s, doppia
 soglia), con altre colonne: livello di T5, pompa 4 (riempie) e valvola 20 (svuota).
 Serve per i guasti che T1 non mostra, come quello della valvola 20.
 
