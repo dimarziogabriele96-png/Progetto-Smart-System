@@ -11,6 +11,8 @@ Metodo:
   ensemble  avanzato + LSTM su T5 + regola sulla pompa 6 (ablation.py); solo test 3
   nominale  avanzato, ma l'allarme vale solo se anche la variazione del livello e'
             fuori dai limiti osservati nei dati nominali; solo test 4
+  ablation_rete  confronto tra le varianti della rete avanzata, addestrate prima con
+            ablation_rete.py; solo test 3 e 4
 
 Qui non si addestra e non si tara nulla: reti e soglie sono gia' fissate.
 
@@ -493,7 +495,7 @@ def main():
     parser = argparse.ArgumentParser(description="Valuta il rilevatore sui test")
     parser.add_argument("--test", type=int, choices=(1, 3, 4))
     parser.add_argument("--metodo", choices=("classico", "avanzato", "ensemble",
-                                               "nominale"))
+                                               "nominale", "ablation_rete"))
     parser.add_argument("--output", type=Path, default=OUTPUT, metavar="CARTELLA",
                         help="cartella con i risultati degli altri script")
     args = parser.parse_args()
@@ -507,9 +509,11 @@ def main():
         metodi["ensemble"] = "Ensemble (avanzato + rete su T5 + regola pompa 6)"
     if test == 4:
         metodi["nominale"] = "Nominale (avanzato + controllo sui dati nominali)"
+    if test in (3, 4):
+        metodi["ablation_rete"] = "Ablation della rete (confronto tra le varianti)"
     metodo = args.metodo or chiedi("Quale metodo?", metodi)
     if metodo not in metodi:
-        solo = {"ensemble": 3, "nominale": 4}[metodo]
+        solo = {"ensemble": "3", "nominale": "4", "ablation_rete": "3 o 4"}[metodo]
         parser.error(f"il metodo {metodo} e' disponibile solo per il test {solo}")
 
     titolo = f"Test {test}, metodo {metodo}"
@@ -518,6 +522,13 @@ def main():
         print(f"\n=== {titolo} ===")
         cartella.mkdir(parents=True, exist_ok=True)
         valuta_ensemble(args.output, cartella, test, titolo)
+        return
+    if metodo == "ablation_rete":
+        from ablation_rete import valuta_ablation   # qui: importa questo modulo
+
+        print(f"\n=== {titolo} ===")
+        cartella.mkdir(parents=True, exist_ok=True)
+        valuta_ablation(args.output, cartella, test, titolo)
         return
 
     if metodo == "classico":
