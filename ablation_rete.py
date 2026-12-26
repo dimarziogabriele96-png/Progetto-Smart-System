@@ -32,6 +32,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.colors import LinearSegmentedColormap
 
 from modello import (BATCH, EPOCHE_MAX, FATTORE_LR, FINESTRA, LEARNING_RATE,
                      LR_MINIMO, PAZIENZA_LR, PAZIENZA_STOP, UNITA, rmse)
@@ -49,7 +50,13 @@ VARIANTI = {            # nome: (ingresso, struttura)
     "dense": ("tutto", "dense"),
     "lstm_2_layer": ("tutto", "lstm_2"),
 }
-BLU, SCURO, ROSSO = "#2a78d6", "#243447", "#d62728"
+ETICHETTE = {
+    "base": "avanzato (base)", "senza_T1": "senza T1",
+    "senza_comandi": "senza pompe e valvola", "comandi_passati": "solo comandi passati",
+    "dense": "Dense al posto di LSTM", "lstm_2_layer": "2 layer LSTM",
+}
+SCURO, ARANCIO, ROSSO = "#243447", "#D96528", "#d62728"
+MAPPA = LinearSegmentedColormap.from_list("ritardo", ["#e3eefb", "#2a78d6", "#123f75"])
 
 
 def finestre(df, ingresso):
@@ -151,62 +158,81 @@ def misura(attacchi, allarme):
                      "falsi_secondi": int(fuori.sum())}
 
 
-def grafico_misure(semi, titolo, percorso):
-    """Un punto per seme e una linea sulla media, per ogni misura."""
-    misure = {"rilevati": "attacchi visibili rilevati",
-              "ritardo_mediano_s": "ritardo mediano (s)",
-              "falsi_episodi": "falsi allarmi (episodi)",
-              "falsi_secondi": "falsi allarmi (secondi)"}
-    nomi = list(VARIANTI)
-    fig, assi = plt.subplots(1, 4, figsize=(15, 4.2), sharey=True)
-    for ax, (colonna, testo) in zip(assi, misure.items()):
-        for i, nome in enumerate(nomi):
-            v = semi.loc[semi["variante"] == nome, colonna].dropna()
-            if v.empty:
+def grafico_confronto(ritardi, conta, tabella, attacchi, titolo, percorso):
+    """Tabella a colori: ritardo medio di ogni variante su ogni attacco visibile."""
+    fig, ax = plt.subplots(figsize=(3.5 + 1.9 * (len(conta.columns) + 1), 5.2))
+    massimo = max(20, np.nanmax(ritardi.to_numpy()))
+    ax.imshow(ritardi.to_numpy(), cmap=MAPPA, vmin=0, vmax=massimo, aspect="auto")
+    for i, nome in enumerate(conta.index):
+        for j, n in enumerate(conta.columns):
+            reti, s = conta.loc[nome, n], ritardi.loc[nome, n]
+            if reti == 0:
+                ax.text(j, i, "non rilevato", ha="center", va="center", color=ROSSO)
                 continue
-            ax.plot(v, i + np.linspace(-0.18, 0.18, len(v)), "o", ms=8, color=BLU,
-                    mec="white", label="un seme" if i == 0 else None)
-            ax.plot([v.mean()] * 2, [i - 0.32, i + 0.32], color=SCURO, lw=2,
-                    label="media" if i == 0 else None)
-        ax.set_title(testo, loc="left", fontsize=11)
-        ax.set_xlim(left=0, right=max(1, semi[colonna].max()) * 1.1)
-        ax.grid(axis="x", alpha=0.3)
-        ax.set_axisbelow(True)
-        ax.spines[["top", "right"]].set_visible(False)
-    assi[0].set_yticks(range(len(nomi)), [n.replace("_", " ") for n in nomi])
-    assi[0].invert_yaxis()
-    fig.suptitle(titolo, x=0.01, ha="left")
-    fig.legend(*assi[0].get_legend_handles_labels(), loc="upper right", ncols=2,
-               frameon=False)
-    fig.tight_layout()
+            testo = f"{s:.0f} s" + ("" if reti == len(SEMI)
+                                    else f"\n({reti} su {len(SEMI)} reti)")
+            ax.text(j, i, testo, ha="center", va="center", fontsize=12,
+                    color="white" if s > 0.42 * massimo else SCURO)
+        falsi = tabella.loc[nome, "falsi_episodi"]
+        ax.text(len(conta.columns), i, f"{falsi:.1f}".replace(".0", "").replace(".", ","), ha="center",
+                va="center", fontsize=12, color=SCURO)
+    colonne = [f"{n}\n" + attacchi.loc[n, "attacco"].replace(" (", "\n(")
+               for n in conta.columns] + ["falsi allarmi\n(media)"]
+    ax.set_xlim(-0.5, len(colonne) - 0.5)
+    ax.set_xticks(range(len(colonne)), colonne)
+    ax.set_yticks(range(len(conta)), [ETICHETTE[n] for n in conta.index])
+    ax.xaxis.tick_top()
+    ax.tick_params(length=0)
+    ax.set_xticks(np.arange(0.5, len(colonne) - 1), minor=True)
+    ax.set_yticks(np.arange(0.5, len(conta) - 1), minor=True)
+    ax.grid(which="minor", color="white", lw=3)
+    ax.tick_params(which="minor", length=0)
+    ax.spines[:].set_visible(False)
+    ax.set_title(f"{titolo}: dopo quanti secondi scatta l'allarme", loc="left", pad=14)
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
 
-def grafico_allarmi(allarmi, attacchi, titolo, percorso):
-    """Una riga per variante e seme: quando l'allarme e' acceso."""
+def grafico_residui(residui, allarmi, soglie, attacchi, titolo, percorso):
+    """
+    Una riga per variante (primo seme): residuo diviso per la soglia della rete.
+    Cosi' le varianti si confrontano sulla stessa scala: sopra 1 e' oltre la soglia.
+    """
     from valutazione import episodi
 
-    inizio = next(iter(allarmi.values())).index[0]
-    minuti = lambda t: (t - inizio).total_seconds() / 60
-    fig, ax = plt.subplots(figsize=(13, 6))
-    for n, a in attacchi.iterrows():
-        colore = ROSSO if a["visibile_T1"] else "#9a9a96"
-        ax.axvspan(minuti(a["inizio"]), minuti(a["fine"]), color=colore, alpha=0.2, lw=0)
-        ax.axvline(minuti(a["inizio"]), color=colore, lw=0.8, alpha=0.7)
-        ax.text(minuti(a["inizio"]), 1.01, f"{n}", color=SCURO, fontsize=9,
-                transform=ax.get_xaxis_transform())
-    for (nome, seme), serie in allarmi.items():
-        y = list(VARIANTI).index(nome) + (seme - 1) * 0.27
-        ax.broken_barh([(minuti(a), minuti(b) - minuti(a) + 1 / 60)
-                        for a, b in episodi(serie)], (y - 0.11, 0.22), color=BLU)
-    ax.set_yticks(range(len(VARIANTI)), [n.replace("_", " ") for n in VARIANTI])
-    ax.set_ylim(len(VARIANTI) - 0.5, -0.5)
-    ax.set_xlim(0, minuti(serie.index[-1]) + 1 / 60)
-    ax.set_xlabel(f"minuti dalle {inizio:%H:%M:%S}   (tre righe per variante: una per "
-                  "seme; rosso = attacco visibile su T1, grigio = altri attacchi)")
-    ax.set_title(titolo, loc="left", pad=20)
-    ax.grid(axis="x", alpha=0.3)
-    ax.set_axisbelow(True)
+    seme, tetto = SEMI[0], 5
+    fig, assi = plt.subplots(len(VARIANTI), 1, figsize=(13, 11), sharex=True)
+    for ax, nome in zip(assi, VARIANTI):
+        r, allarme, p = residui[nome, seme], allarmi[nome, seme], soglie[nome, seme]
+        minuti = (r.index - r.index[0]).total_seconds() / 60
+        relativo = r / p["soglia"]
+        for n, a in attacchi.iterrows():
+            x = [(t - r.index[0]).total_seconds() / 60 for t in (a["inizio"], a["fine"])]
+            colore = ROSSO if a["visibile_T1"] else "#9a9a96"
+            ax.axvspan(*x, color=colore, alpha=0.15, lw=0)
+            if a["visibile_T1"] and ax is assi[0]:
+                ax.text(x[0], 1.04, f"attacco {n}", fontsize=9, color=SCURO,
+                        transform=ax.get_xaxis_transform())
+        # Almeno 3 secondi di larghezza, per vedere anche gli allarmi di 1 secondo
+        barre = [((a - r.index[0]).total_seconds() / 60,
+                  max(3, (b - a).total_seconds() + 1) / 60) for a, b in episodi(allarme)]
+        ax.broken_barh(barre, (0, tetto), color=ARANCIO, alpha=0.45, lw=0,
+                       label="allarme acceso")
+        ax.plot(minuti, relativo.clip(upper=tetto), color=SCURO, lw=1, label="residuo")
+        ax.axhline(1, color=ARANCIO, ls="--", lw=1.2, label="soglia")
+        ax.axhline(p["soglia_alta"] / p["soglia"], color=ROSSO, ls=":", lw=1.2,
+                   label="soglia alta")
+        ax.set_ylim(0, tetto)
+        ax.set_yticks([0, 1, 3, 5], ["0", "1", "3", "5+"])
+        ax.set_title(f"{ETICHETTE[nome]}  (soglia {p['soglia']:.0f})", loc="left",
+                     fontsize=10, pad=14 if ax is assi[0] else 4)
+        ax.set_xlim(0, minuti[-1] + 0.05)
+        ax.spines[["top", "right"]].set_visible(False)
+    assi[0].legend(loc="lower right", bbox_to_anchor=(1, 1.12), ncols=4, frameon=False)
+    assi[-1].set_xlabel(f"minuti dalle {r.index[0]:%H:%M:%S}   (rosso = attacco visibile "
+                        "su T1, grigio = altri attacchi)")
+    fig.suptitle(f"{titolo}: residuo in multipli della soglia (seme {seme})", x=0.01,
+                 ha="left")
+    fig.tight_layout()
     fig.savefig(percorso, dpi=150, bbox_inches="tight")
 
 
@@ -225,7 +251,7 @@ def valuta_ablation(output, cartella, test, titolo):
     Z = normalizza(carica(CARTELLA / f"phy_att_{test}.csv"), scaler["media"],
                    scaler["std"])
     attacchi = elenco_attacchi(test)
-    righe, per_attacco, allarmi = [], [], {}
+    righe, per_attacco, residui, allarmi, soglie = [], [], {}, {}, {}
     for nome, file in reti.items():
         print(f"  {nome}...", flush=True)
         for p in json.loads(file.read_text(encoding="utf-8")):
@@ -235,7 +261,8 @@ def valuta_ablation(output, cartella, test, titolo):
             allarme = calcola_allarme(residuo, p["soglia"], p["persistenza"],
                                       p["soglia_alta"])
             ritardi, m = misura(attacchi, allarme)
-            allarmi[nome, p["seme"]] = allarme
+            chiave = (nome, p["seme"])
+            residui[chiave], allarmi[chiave], soglie[chiave] = residuo, allarme, p
             righe.append({"variante": nome, "seme": p["seme"],
                           "parametri": p["parametri"], "rmse_valid": p["rmse_validation"],
                           "soglia": p["soglia"], "soglia_alta": p["soglia_alta"], **m})
@@ -247,6 +274,9 @@ def valuta_ablation(output, cartella, test, titolo):
     per_attacco = pd.DataFrame(per_attacco, columns=["variante", "attacco", "ritardo_s"])
     conta = per_attacco.groupby(["variante", "attacco"]).size().unstack(fill_value=0)
     conta = conta.reindex(index=list(VARIANTI), columns=visibili, fill_value=0)
+    medi = per_attacco.pivot_table(index="variante", columns="attacco",
+                                   values="ritardo_s", aggfunc="mean")
+    medi = medi.reindex(index=list(VARIANTI), columns=visibili)
 
     print(f"\nMedia di {len(SEMI)} semi (falsi = allarmi fuori dagli attacchi visibili "
           "su T1)")
@@ -263,10 +293,13 @@ def valuta_ablation(output, cartella, test, titolo):
     tabella.to_csv(cartella / f"{base}_confronto.csv")
     semi.to_csv(cartella / f"{base}_semi.csv", index=False)
     conta.to_csv(cartella / f"{base}_attacchi.csv")
-    grafico_misure(semi, titolo, cartella / f"{base}_confronto.png")
-    grafico_allarmi(allarmi, attacchi, titolo, cartella / f"{base}_allarmi.png")
+    titolo = f"Test {test}"
+    grafico_confronto(medi, conta, tabella, attacchi, titolo,
+                      cartella / f"{base}_confronto.png")
+    grafico_residui(residui, allarmi, soglie, attacchi, titolo,
+                    cartella / f"{base}_residui.png")
     print(f"\nSalvati in {cartella}: {base}_confronto.csv e .png, {base}_semi.csv, "
-          f"{base}_attacchi.csv, {base}_allarmi.png")
+          f"{base}_attacchi.csv, {base}_residui.png")
     return tabella, semi
 
 
